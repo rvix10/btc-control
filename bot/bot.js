@@ -11,6 +11,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { velasDiarias } from "../src/lib/mercado.js";
+import { analizar } from "../src/lib/indicadores.js";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const ESTADO = path.join(DIR, "estado.json");
@@ -45,7 +47,8 @@ if (!TOKEN) {
 }
 
 /* ---------- estado ---------- */
-const vacio = { chats: [], alerts: [], lastPrice: 0, offset: 0 };
+// config: por chat { costo, margen, avisos, umbral }. senales: por chat, qué avisos ya se mandaron.
+const vacio = { chats: [], alerts: [], lastPrice: 0, offset: 0, config: {}, senales: {} };
 let estado = vacio;
 try {
   if (fs.existsSync(ESTADO)) estado = { ...vacio, ...JSON.parse(fs.readFileSync(ESTADO, "utf8")) };
@@ -110,6 +113,38 @@ async function precioBTC() {
   throw new Error(errores.join(" · "));
 }
 
+/* ---------- señales (velas diarias, se bajan como mucho cada 15 min) ---------- */
+const SENALES_MS = 15 * 60 * 1000;
+let cacheVelas = { ts: 0, velas: null, fuente: "" };
+async function lecturaSenales(costoProm) {
+  if (!cacheVelas.velas || Date.now() - cacheVelas.ts > SENALES_MS) {
+    const { velas, fuente } = await velasDiarias(400);
+    cacheVelas = { ts: Date.now(), velas, fuente };
+  }
+  let velas = cacheVelas.velas;
+  const p = estado.lastPrice;
+  const hoy = Math.floor(Date.now() / 1000 / 86400) * 86400;
+  // la vela de hoy sigue abierta: se completa con el último precio leído
+  if (p > 0 && velas[velas.length - 1].t < hoy) velas = [...velas, { t: hoy, o: p, h: p, l: p, c: p }];
+  return analizar(velas, { precio: p || undefined, costoProm });
+}
+
+const cfg = (chatId) => (estado.config[chatId] ||= { costo: 0, margen: null, avisos: false, umbral: 30 });
+const ICONO = { favorable: "🟢", neutral: "⚪", caro: "🔴" };
+
+function textoSenales(l) {
+  const filas = l.lista.map((s) => `${ICONO[s.estado]} <b>${s.titulo}</b>: ${s.valor}\n   ${s.texto}`);
+  return `<b>Señales de compra</b> · BTC ${usd0(l.precio)}\n` +
+    `<b>${l.favorables} de ${l.lista.length}</b> favorables${l.caras ? `, ${l.caras} dicen que está caro` : ""}\n\n` +
+    filas.join("\n") + (l.tendencia ? `\n\n${l.tendencia}` : "") +
+    `\n\n<i>No predicen el precio: dicen dónde está frente a su propio pasado reciente.</i>`;
+}
+
+const lineaChivo = (chatId, p) => {
+  const m = cfg(chatId).margen;
+  return m == null ? "" : `\nChivo (estimado, ${m >= 0 ? "+" : ""}${m}%): <b>${usd(p * (1 + m / 100))}</b>`;
+};
+
 /* ---------- comandos ---------- */
 const AYUDA = `<b>Alertas de BTC</b>
 
@@ -119,9 +154,52 @@ const AYUDA = `<b>Alertas de BTC</b>
 /lista — ver alertas activas
 /borrar &lt;id&gt; — borrar una alerta
 /borrar todo — borrar todas
+
+<b>Señales y Chivo</b>
+/senales — cómo están hoy RSI, media de 200 días, Bollinger y caída desde el máximo
+/avisos on|off — avisarme cuando el RSI baje del umbral o el precio baje de la media de 200 días
+/umbral 30 — umbral de RSI para /avisos
+/costo 52000 — tu costo promedio: aviso cuando el precio lo cruce
+/margen -1.1 — diferencia de Chivo en %, para mostrar su precio estimado
 /ayuda — este mensaje
 
-La alerta se dispara al <b>cruzar</b> el precio y luego se elimina sola.`;
+Las alertas de /sube y /baja se disparan al <b>cruzar</b> el precio y luego se eliminan solas.`;
+
+function configurar(chatId, cmd, arg) {
+  const c = cfg(chatId);
+  const borrar = /^(borrar|off|no)$/i.test(arg || "");
+  if (cmd === "/costo") {
+    if (borrar) { c.costo = 0; guardar(); return "Costo promedio borrado."; }
+    const v = parseFloat(String(arg || "").replace(/[^0-9.]/g, ""));
+    if (!(v > 0)) return c.costo ? `Tu costo promedio: <b>${usd0(c.costo)}</b>. Cámbialo con <code>/costo 52000</code>.` : "Ejemplo: <code>/costo 52000</code> (tu costo promedio en la app, en el Dashboard).";
+    c.costo = v;
+    guardar();
+    return `✅ Costo promedio: <b>${usd0(v)}</b>. Te aviso cuando BTC lo cruce hacia abajo o hacia arriba.`;
+  }
+  if (cmd === "/margen") {
+    if (borrar) { c.margen = null; guardar(); return "Margen de Chivo borrado."; }
+    const v = parseFloat(String(arg || "").replace(",", "."));
+    if (!isFinite(v) || Math.abs(v) > 20) return "Ejemplo: <code>/margen -1.1</code> si Chivo marca 1.1% menos que Coinbase. Sale de la pestaña Mercado de la app.";
+    c.margen = v; guardar();
+    return `✅ Margen de Chivo: ${v >= 0 ? "+" : ""}${v}%. Lo verás en /precio.`;
+  }
+  if (cmd === "/umbral") {
+    const v = parseFloat(arg);
+    if (!(v >= 10 && v <= 60)) return `Umbral actual de RSI: ${c.umbral}. Ejemplo: <code>/umbral 30</code> (entre 10 y 60).`;
+    c.umbral = v; guardar();
+    return `✅ Umbral de RSI: ${v}.`;
+  }
+  if (cmd === "/avisos") {
+    const on = /^(on|si|sí|1)$/i.test(arg || "");
+    const off = /^(off|no|0)$/i.test(arg || "");
+    if (!on && !off) return `Avisos de señales: <b>${c.avisos ? "activados" : "apagados"}</b>. Usa <code>/avisos on</code> o <code>/avisos off</code>.`;
+    c.avisos = on;
+    // se arranca sin disparar: solo avisa de cambios desde ahora
+    estado.senales[chatId] = { ...(estado.senales[chatId] || {}), armado: false };
+    guardar();
+    return on ? `✅ Te aviso cuando el RSI de 14 días baje de ${c.umbral} o el precio baje de la media de 200 días. Lo reviso cada 15 min.` : "Avisos de señales apagados.";
+  }
+}
 
 function crearAlerta(chatId, tipo, args) {
   const precio = parseFloat(String(args[0] || "").replace(/[^0-9.]/g, ""));
@@ -179,11 +257,16 @@ async function manejar(msg) {
     try {
       const p = await precioBTC();
       estado.lastPrice = p; guardar();
-      return enviar(chatId, `₿ BTC/USD: <b>${usd(p)}</b>`);
+      return enviar(chatId, `₿ BTC/USD: <b>${usd(p)}</b>${lineaChivo(chatId, p)}`);
     } catch (e) { return enviar(chatId, `No pude consultar el precio: ${e.message}`); }
   }
   if (cmd === "/sube" || cmd === "/baja") return enviar(chatId, crearAlerta(chatId, cmd.slice(1), args));
   if (cmd === "/lista") return enviar(chatId, listar(chatId));
+  if (cmd === "/senales" || cmd === "/señales") {
+    try { return enviar(chatId, textoSenales(await lecturaSenales(cfg(chatId).costo || undefined))); }
+    catch (e) { return enviar(chatId, `No pude bajar el historial de precios: ${e.message}`); }
+  }
+  if (["/costo", "/margen", "/umbral", "/avisos"].includes(cmd)) return enviar(chatId, configurar(chatId, cmd, args[0]));
   if (cmd === "/borrar") return enviar(chatId, borrar(chatId, args[0]));
   return enviar(chatId, `No conozco <code>${cmd}</code>.\n\n${AYUDA}`);
 }
@@ -202,6 +285,45 @@ async function escuchar() {
       console.error("getUpdates:", e.message);
       await new Promise((r) => setTimeout(r, 5000));
     }
+  }
+}
+
+/* aviso cuando el precio cruza el costo promedio de cada chat */
+async function vigilarCosto(antes, p) {
+  if (!antes) return;
+  for (const [chatId, c] of Object.entries(estado.config)) {
+    if (!(c.costo > 0)) continue;
+    if (antes >= c.costo && p < c.costo) {
+      await enviar(chatId, `🟢 <b>BTC bajó de tu costo promedio</b> (${usd0(c.costo)}): está en ${usd(p)}.${lineaChivo(chatId, p)}\nComprar ahora bajaría tu costo promedio.`);
+    } else if (antes < c.costo && p >= c.costo) {
+      await enviar(chatId, `🔺 BTC volvió a estar sobre tu costo promedio (${usd0(c.costo)}): ${usd(p)}.`);
+    }
+  }
+}
+
+/* avisos de señales: RSI bajo el umbral y precio bajo la media de 200 días.
+   Avisan al entrar en la zona y se rearman al salir con holgura, para no repetir. */
+let ultimaRevision = 0;
+async function vigilarSenales() {
+  const chats = Object.entries(estado.config).filter(([, c]) => c.avisos);
+  if (!chats.length || Date.now() - ultimaRevision < SENALES_MS) return;
+  ultimaRevision = Date.now();
+  for (const [chatId, c] of chats) {
+    const l = await lecturaSenales(c.costo || undefined);
+    if (!l || l.rsi == null) continue;
+    const s = (estado.senales[chatId] ||= {});
+    const rsiBajo = l.rsi < c.umbral;
+    const bajoMedia = l.sma200 != null && l.precio < l.sma200;
+    const avisos = [];
+    if (s.armado) {
+      if (rsiBajo && !s.rsiBajo) avisos.push(`RSI de 14 días en ${l.rsi.toFixed(0)}, bajo tu umbral de ${c.umbral}.`);
+      if (bajoMedia && !s.bajoMedia) avisos.push(`El precio bajó de la media de 200 días (${usd0(l.sma200)}).`);
+    }
+    // se rearman con holgura: RSI 5 puntos sobre el umbral, precio 1% sobre la media
+    s.rsiBajo = rsiBajo || (s.rsiBajo && l.rsi < c.umbral + 5);
+    s.bajoMedia = bajoMedia || (s.bajoMedia && l.sma200 != null && l.precio < l.sma200 * 1.01);
+    s.armado = true;
+    if (avisos.length) await enviar(chatId, `📉 <b>Señal de compra</b>\n${avisos.join("\n")}\n\n${textoSenales(l)}`);
   }
 }
 
@@ -224,6 +346,8 @@ async function vigilar() {
           }
         }
       }
+      await vigilarCosto(antes, p);
+      await vigilarSenales();
       guardar();
     } catch (e) {
       console.error("vigilar:", e.message);

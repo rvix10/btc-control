@@ -58,9 +58,19 @@ puede escribirte. Sin ese paso Telegram no permite que el bot inicie la conversa
 | `/lista` | Alertas activas, con la distancia al precio actual |
 | `/borrar a1b2c3` | Borra una alerta por su id |
 | `/borrar todo` | Borra todas las tuyas |
+| `/senales` | RSI, media de 200 días, Bollinger y caída desde el máximo de 90 días |
+| `/avisos on` | Avisa cuando el RSI baje del umbral o el precio baje de la media de 200 días (revisa cada 15 min) |
+| `/umbral 30` | Umbral de RSI para `/avisos` |
+| `/costo 52000` | Tu costo promedio: avisa cuando el precio lo cruce hacia abajo o hacia arriba |
+| `/margen -1.1` | Diferencia de Chivo en %, sale de la pestaña Mercado. `/precio` muestra el precio estimado en Chivo |
 | `/ayuda` | Recordatorio de comandos |
 
-La alerta se dispara al **cruzar** el precio —hace falta que la lectura anterior
+Los avisos de `/avisos` llegan al **entrar** en la zona (RSI bajo el umbral o precio
+bajo la media de 200 días) y no se repiten hasta que el RSI suba 5 puntos sobre el
+umbral o el precio quede 1% sobre la media. Al activarlos no avisa de lo que ya
+estaba pasando: para eso está `/senales`.
+
+La alerta de `/sube` y `/baja` se dispara al **cruzar** el precio —hace falta que la lectura anterior
 estuviera del otro lado— y después se elimina sola. Si quieres que vuelva a vigilar
 ese nivel, créala de nuevo.
 

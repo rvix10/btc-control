@@ -1,12 +1,15 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, ReferenceLine, CartesianGrid,
+  ComposedChart, Line, Scatter,
 } from "recharts";
 import {
   Bitcoin, Wallet, TrendingUp, TrendingDown, ArrowDownRight, ArrowUpRight,
   Plus, Trash2, RefreshCw, LayoutDashboard, ShoppingCart, Banknote, LineChart, Target,
-  Pencil, Check, X, Upload, Download, RotateCcw, Bell, BellRing,
+  Pencil, Check, X, Upload, Download, RotateCcw, Bell, BellRing, Activity, Scale, FlaskConical,
 } from "lucide-react";
+import { FUENTES_MERCADO, minutosAlrededor, velasDiarias } from "./lib/mercado.js";
+import { analizar, backtest, calibrar, estimarChivo, precioEn } from "./lib/indicadores.js";
 
 /* ---------- Paleta (estilo "libro mayor" / terminal) ---------- */
 const C = {
@@ -183,6 +186,7 @@ export default function App() {
   const [tick, setTick] = useState(0); // -1 baja, 0 igual, 1 sube
   const [loaded, setLoaded] = useState(false);
   const [alerts, setAlerts] = useState([]);
+  const [chivo, setChivo] = useState([]); // cotizaciones de Chivo registradas para calibrar su precio
   const [onboarded, setOnboarded] = useState(true); // hasta cargar, no parpadea la bienvenida
   const prevPrice = useRef(0);
   const priceRef = useRef(0);      // último precio mostrado (para la flecha ▲▼)
@@ -197,6 +201,8 @@ export default function App() {
       const s = await storeGet("btc.settings", {});
       const al = await storeGet("btc.alerts", []);
       const ob = await storeGet("btc.onboarded", false);
+      const ch = await storeGet("btc.chivo", []);
+      setChivo(Array.isArray(ch) ? ch : []);
       setPurchases(Array.isArray(p) ? p : []);
       setWithdrawals(Array.isArray(w) ? w : []);
       setAlerts(Array.isArray(al) ? al : []);
@@ -301,6 +307,7 @@ export default function App() {
   useEffect(() => { if (loaded) storeSet("btc.withdrawals", withdrawals); }, [withdrawals, loaded]);
   useEffect(() => { if (loaded) storeSet("btc.alerts", alerts); }, [alerts, loaded]);
   useEffect(() => { if (loaded) storeSet("btc.onboarded", onboarded); }, [onboarded, loaded]);
+  useEffect(() => { if (loaded) storeSet("btc.chivo", chivo); }, [chivo, loaded]);
   useEffect(() => { if (loaded && price) storeSet("btc.settings", { price }); }, [price, loaded]);
 
   /* aplica una lectura en vivo (REST o WebSocket) */
@@ -367,6 +374,7 @@ export default function App() {
     { id: "retiros", label: "Retiros", icon: Banknote },
     { id: "proy", label: "Proyección", icon: LineChart },
     { id: "alertas", label: "Alertas", icon: Bell },
+    { id: "mercado", label: "Mercado", icon: Activity },
   ];
   const sinVer = alerts.filter((a) => a.firedAt && !a.visto).length;
   const activas = alerts.filter((a) => !a.firedAt).length;
@@ -401,8 +409,8 @@ export default function App() {
               setOnboarded(true);
               setTab("dash");
             }}
-            onRestaurar={({ purchases: p, withdrawals: w, alerts: al, price: pr }) => {
-              setPurchases(p); setWithdrawals(w); setAlerts(al);
+            onRestaurar={({ purchases: p, withdrawals: w, alerts: al, chivo: ch, price: pr }) => {
+              setPurchases(p); setWithdrawals(w); setAlerts(al); if (ch) setChivo(ch);
               precioRespaldo(pr);
               setOnboarded(true);
               setTab("dash");
@@ -432,11 +440,12 @@ export default function App() {
           })}
         </nav>
 
-        <Backup purchases={purchases} withdrawals={withdrawals} alerts={alerts} price={price}
-          onRestore={({ purchases: p, withdrawals: w, alerts: al, price: pr }) => {
+        <Backup purchases={purchases} withdrawals={withdrawals} alerts={alerts} chivo={chivo} price={price}
+          onRestore={({ purchases: p, withdrawals: w, alerts: al, chivo: ch, price: pr }) => {
             setPurchases(p);
             setWithdrawals(w);
             setAlerts(al);
+            if (ch) setChivo(ch);
             precioRespaldo(pr);
           }} />
 
@@ -445,6 +454,7 @@ export default function App() {
         {tab === "retiros" && <Retiros withdrawals={withdrawals} setWithdrawals={setWithdrawals} price={price} costoProm={m.costoProm} saldoBTC={m.saldoBTC} />}
         {tab === "proy" && <Proyeccion m={m} price={price} setPrice={setPrice} />}
         {tab === "alertas" && <Alertas alerts={alerts} setAlerts={setAlerts} price={price} m={m} />}
+        {tab === "mercado" && <Mercado price={price} m={m} chivo={chivo} setChivo={setChivo} />}
         </>
         )}
       </div>
@@ -453,7 +463,7 @@ export default function App() {
 }
 
 /* ================= Respaldo (exportar / restaurar) ================= */
-function Backup({ purchases, withdrawals, alerts, price, onRestore }) {
+function Backup({ purchases, withdrawals, alerts, chivo, price, onRestore }) {
   const fileRef = useRef(null);
   const [msg, setMsg] = useState(null); // { text, error }
 
@@ -470,6 +480,7 @@ function Backup({ purchases, withdrawals, alerts, price, onRestore }) {
       purchases,
       withdrawals,
       alerts,
+      chivo,
       settings: { price },
     };
     const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
@@ -498,7 +509,9 @@ function Backup({ purchases, withdrawals, alerts, price, onRestore }) {
       );
       if (!ok) return;
       const na = (Array.isArray(d?.alerts) ? d.alerts : []).map((r) => ({ ...r, id: r.id || uid() }));
-      onRestore({ purchases: np, withdrawals: nw, alerts: na, price: num(d?.settings?.price) });
+      // los respaldos viejos no traen cotizaciones de Chivo: en ese caso se conservan las actuales
+      const nc = Array.isArray(d?.chivo) ? d.chivo : null;
+      onRestore({ purchases: np, withdrawals: nw, alerts: na, chivo: nc, price: num(d?.settings?.price) });
       flash(`Respaldo restaurado · ${np.length} compra(s), ${nw.length} retiro(s)`);
     } catch (e) {
       flash(`No se pudo leer el archivo (${e.message}). ¿Es un respaldo .json de Control BTC?`, true);
@@ -1200,6 +1213,7 @@ function Bienvenida({ price, onEmpezar, onApertura, onRestaurar }) {
         purchases: (p || []).map((r) => ({ ...r, id: r.id || uid() })),
         withdrawals: (w || []).map((r) => ({ ...r, id: r.id || uid() })),
         alerts: (Array.isArray(d?.alerts) ? d.alerts : []).map((r) => ({ ...r, id: r.id || uid() })),
+        chivo: Array.isArray(d?.chivo) ? d.chivo : null,
         price: num(d?.settings?.price),
       });
     } catch (e) { setErr(`No pude leer el archivo: ${e.message}`); }
@@ -1457,6 +1471,450 @@ function Chip({ label, onClick, color }) {
   );
 }
 
+/* ================= MERCADO: precio de Chivo, señales y backtesting ================= */
+const LADOS = { compra: "Comprar BTC", venta: "Vender BTC" };
+const nombreFuente = (id) => FUENTES_MERCADO.find((f) => f.id === id)?.nombre || id;
+const ahoraLocal = () => {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
+const horaCorta = (seg) => new Date(seg * 1000).toLocaleString("es-SV", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+const pct2 = (x) => `${x >= 0 ? "+" : ""}${(x * 100).toFixed(2)}%`;
+const COLOR_ESTADO = { favorable: C.green, neutral: C.mut2, caro: C.red };
+const TXT_ESTADO = { favorable: "favorable", neutral: "neutral", caro: "caro" };
+
+function Mercado({ price, m, chivo, setChivo }) {
+  return (
+    <div>
+      <ChivoPanel chivo={chivo} setChivo={setChivo} price={price} />
+      <SenalesPanel price={price} m={m} />
+      <p style={{ fontSize: 11.5, color: C.mut2, marginTop: 14, lineHeight: 1.6 }}>
+        Nada de esto predice el precio. Las señales dicen dónde está BTC respecto a su propio pasado reciente,
+        y el backtest dice cómo le habría ido a cada regla con los precios de antes, lo que no garantiza que se repita.
+        No es asesoría financiera.
+      </p>
+    </div>
+  );
+}
+
+/* ---------- Comparador con Chivo ---------- */
+function ChivoPanel({ chivo, setChivo, price }) {
+  const [lado, setLado] = useState("compra");
+  const [precioQ, setPrecioQ] = useState("");
+  const [usdQ, setUsdQ] = useState("");
+  const [btcQ, setBtcQ] = useState("");
+  const [hora, setHora] = useState(ahoraLocal);
+  const [aviso, setAviso] = useState(null); // { texto, error }
+  const [cargando, setCargando] = useState(false);
+
+  const calib = useMemo(() => calibrar(chivo), [chivo]);
+  const derivado = num(usdQ) > 0 && num(btcQ) > 0 ? num(usdQ) / num(btcQ) : 0;
+  const precioFinal = num(precioQ) || derivado;
+  const t = Math.floor(new Date(hora).getTime() / 1000);
+  const enFuturo = t > Date.now() / 1000 + 60;
+  // una cifra muy lejos del precio actual casi seguro es un error de tipeo
+  const raro = precioFinal > 0 && price > 0 && Math.abs(precioFinal / price - 1) > 0.3;
+  const valido = precioFinal > 0 && t > 0 && !enFuturo;
+
+  const registrar = async () => {
+    if (!valido || cargando) return;
+    setCargando(true);
+    setAviso({ texto: "Leyendo Coinbase, Bitso, Kraken y Bitstamp en ese momento…" });
+    try {
+      const { refs, errores } = await minutosAlrededor(t);
+      const ok = Object.keys(refs);
+      if (!ok.length) throw new Error(Object.entries(errores).map(([k, v]) => `${nombreFuente(k)}: ${v}`).join(" · "));
+      setChivo((prev) => [...prev, { id: uid(), t, lado, precio: precioFinal, refs, creada: Date.now() }].sort((a, b) => a.t - b.t));
+      setPrecioQ(""); setUsdQ(""); setBtcQ(""); setHora(ahoraLocal());
+      const faltan = Object.keys(errores);
+      setAviso({ texto: `Guardada con ${ok.map(nombreFuente).join(", ")}.` +
+        (faltan.length ? ` Sin datos de ${faltan.map((k) => `${nombreFuente(k)} (${errores[k]})`).join("; ")}.` : "") });
+    } catch (e) {
+      setAviso({ texto: `No pude leer ninguna fuente (${e.message}). La cotización no se guardó.`, error: true });
+    } finally {
+      setCargando(false);
+    }
+  };
+  const borrar = (id) => setChivo((prev) => prev.filter((q) => q.id !== id));
+
+  return (
+    <div style={{ ...cardBox, padding: 16, marginBottom: 14 }}>
+      <SectionTitle icon={Scale}>Precio de Chivo Wallet</SectionTitle>
+      <div style={{ fontSize: 12.5, color: C.mut, lineHeight: 1.55, marginBottom: 12 }}>
+        Chivo no publica de dónde saca su precio. Anota lo que marca su pantalla <b style={{ color: C.text }}>Convertir</b> ("1 BTC equivale aprox.")
+        y la hora: la app guarda lo que marcaban Coinbase, Bitso, Kraken y Bitstamp en esos minutos y busca cuál
+        se parece más, con cuánto atraso y con qué diferencia. Con 10 a 20 cotizaciones en distintas horas el resultado es confiable.
+      </div>
+
+      {/* estimación en vivo */}
+      {["compra", "venta"].map((l) => calib[l].suficiente && <EstimadoChivo key={l} lado={l} mejor={calib[l].mejor} />)}
+
+      <div className="grid-form" style={{ marginTop: 4 }}>
+        <Field label="Operación en Chivo">
+          <div className="flex" style={{ gap: 6 }}>
+            {Object.entries(LADOS).map(([k, lbl]) => (
+              <button key={k} onClick={() => setLado(k)} style={{ flex: 1, background: lado === k ? C.orange + "22" : C.bg2,
+                border: `1px solid ${lado === k ? C.orange : C.line}`, color: lado === k ? C.orange : C.mut, borderRadius: 9,
+                padding: "9px 4px", fontSize: 12.5, fontWeight: lado === k ? 650 : 500, cursor: "pointer" }}>{lbl}</button>
+            ))}
+          </div>
+        </Field>
+        <Field label="1 BTC equivale aprox. (USD)">
+          <input inputMode="decimal" value={precioQ} onChange={(e) => setPrecioQ(e.target.value)}
+            placeholder={derivado ? d2(derivado) : "46701.55"} style={{ ...inp, borderColor: raro ? C.orange : C.line }} />
+        </Field>
+        <Field label="Hora en que lo viste">
+          <input type="datetime-local" value={hora} onChange={(e) => setHora(e.target.value)} style={{ ...inp, borderColor: enFuturo ? C.red : C.line }} />
+        </Field>
+        <Field label="&nbsp;">
+          <button onClick={registrar} disabled={!valido || cargando} style={{ ...btnPrimary, width: "100%", justifyContent: "center",
+            opacity: valido && !cargando ? 1 : 0.45, cursor: valido && !cargando ? "pointer" : "not-allowed" }}>
+            {cargando ? <RefreshCw size={15} className="spin" /> : <Plus size={15} />} Guardar cotización
+          </button>
+        </Field>
+      </div>
+      <div style={{ fontSize: 11.5, color: C.mut2, marginTop: 8, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <span>¿Ya hiciste la conversión? Calcula el precio con lo que pagaste y recibiste:</span>
+        <input inputMode="decimal" value={usdQ} onChange={(e) => setUsdQ(e.target.value)} placeholder="USD" style={{ ...tinp, width: 90, minWidth: 0 }} />
+        <input inputMode="decimal" value={btcQ} onChange={(e) => setBtcQ(e.target.value)} placeholder="BTC" style={{ ...tinp, width: 110, minWidth: 0 }} />
+        {derivado > 0 && <span style={{ ...mono, color: C.text }}>= {usd(derivado)}</span>}
+      </div>
+      {enFuturo && <div style={{ fontSize: 12, color: C.red, marginTop: 6 }}>La hora está en el futuro.</div>}
+      {raro && <div style={{ fontSize: 12, color: C.orange, marginTop: 6 }}>Esa cifra está a más de 30% del precio actual. Revisa que esté bien escrita.</div>}
+      {aviso && <div style={{ fontSize: 12, color: aviso.error ? C.red : C.mut, marginTop: 8 }}>{aviso.texto}</div>}
+      <div style={{ fontSize: 11, color: C.mut2, marginTop: 6 }}>
+        Bitso solo sirve para cotizaciones de los últimos 10 minutos y Kraken para las de las últimas 12 horas. Coinbase y Bitstamp sirven para cualquier fecha.
+      </div>
+
+      {/* resultado de la comparación */}
+      {["compra", "venta"].map((l) => calib[l].n > 0 && <Calibracion key={l} lado={l} c={calib[l]} />)}
+
+      {/* cotizaciones guardadas */}
+      <div style={{ marginTop: 16 }}>
+        <div style={{ fontSize: 11, color: C.mut2, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6 }}>
+          Cotizaciones guardadas · {chivo.length}
+        </div>
+        {chivo.length === 0 ? <MiniEmpty text="Aún no hay cotizaciones. Empieza con la que ves ahora en Chivo." /> : (
+          <Ledger head={["Hora", "Operación", "Chivo", "Coinbase", "Diferencia", "Fuentes", ""]} minWidth={620}>
+            {[...chivo].reverse().map((q) => {
+              const cb = precioEn(q.refs?.coinbase, q.t);
+              const dif = cb ? q.precio / cb - 1 : null;
+              return (
+                <tr key={q.id}>
+                  <td style={tdMut}>{horaCorta(q.t)}</td>
+                  <td style={tdMut}>{LADOS[q.lado]}</td>
+                  <td style={{ ...tdNum, fontWeight: 600 }}>{usd(q.precio)}</td>
+                  <td style={tdNum}>{cb ? usd(cb) : "—"}</td>
+                  <td style={{ ...tdNum, color: dif == null ? C.mut2 : dif < 0 ? C.green : C.red }}>{dif == null ? "—" : pct2(dif)}</td>
+                  <td style={{ ...tdNum, color: C.mut }}>{Object.keys(q.refs || {}).length}</td>
+                  <td style={{ ...tdBase, textAlign: "right" }}>
+                    <Trash2 size={15} color={C.mut2} style={{ cursor: "pointer" }} className="del" onClick={() => borrar(q.id)} />
+                  </td>
+                </tr>
+              );
+            })}
+          </Ledger>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Calibracion({ lado, c }) {
+  const titulo = lado === "compra" ? "Al comprar BTC" : "Al vender BTC";
+  if (!c.suficiente) {
+    return (
+      <div style={{ background: C.bg2, border: `1px solid ${C.line}`, borderRadius: 11, padding: 12, marginTop: 12, fontSize: 12.5, color: C.mut, lineHeight: 1.5 }}>
+        <b style={{ color: C.text }}>{titulo}:</b> llevas {c.n} cotización(es). Con 3 empiezo a comparar fuentes.
+        {c.directa && <> Por ahora, Chivo va <b style={{ ...mono, color: C.text }}>{pct2(c.directa.media)}</b> frente a Coinbase en el mismo minuto.</>}
+      </div>
+    );
+  }
+  const b = c.mejor;
+  const disperso = b.desv > 0.004;
+  return (
+    <div style={{ background: C.bg2, border: `1px solid ${C.line}`, borderRadius: 11, padding: 12, marginTop: 12 }}>
+      <div style={{ fontSize: 12.5, color: C.mut, lineHeight: 1.55, marginBottom: 8 }}>
+        <b style={{ color: C.text }}>{titulo}</b> ({c.n} cotizaciones): Chivo se parece más a <b style={{ color: C.orange }}>{nombreFuente(b.fuente)}</b>
+        {b.atraso ? <> con <b style={{ color: C.text }}>{b.atraso} min</b> de atraso</> : " en el mismo minuto"}, y marca en promedio
+        <b style={{ ...mono, color: C.text }}> {pct2(b.media)}</b> (±{(b.desv * 100).toFixed(2)}%).
+        {disperso && <span style={{ color: C.orange }}> La diferencia varía bastante entre cotizaciones: puede que Chivo use otra fuente, cambie su margen o que alguna hora esté mal anotada.</span>}
+      </div>
+      <Ledger head={["Fuente", "Atraso", "Diferencia promedio", "Variación", "Cotizaciones"]} minWidth={460}>
+        {c.ranking.slice(0, 4).map((r, i) => (
+          <tr key={r.fuente + r.atraso}>
+            <td style={{ ...tdMut, color: i === 0 ? C.orange : C.mut }}>{nombreFuente(r.fuente)}</td>
+            <td style={tdNum}>{r.atraso} min</td>
+            <td style={tdNum}>{pct2(r.media)}</td>
+            <td style={{ ...tdNum, color: C.mut }}>±{(r.desv * 100).toFixed(2)}%</td>
+            <td style={{ ...tdNum, color: C.mut }}>{r.n}</td>
+          </tr>
+        ))}
+      </Ledger>
+    </div>
+  );
+}
+
+/* precio estimado de Chivo ahora, consultando la fuente ganadora cada 30 s */
+function EstimadoChivo({ lado, mejor }) {
+  const [est, setEst] = useState(null);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    let vivo = true;
+    const fuente = FUENTES_MERCADO.find((f) => f.id === mejor.fuente);
+    const leer = async () => {
+      try {
+        const ahora = Date.now() / 1000;
+        const velas = await fuente.velas(ahora - (mejor.atraso + 8) * 60, ahora, 60);
+        const e = estimarChivo(mejor, velas.map((v) => [v.t, v.c]), ahora);
+        if (!vivo) return;
+        if (!e) throw new Error("sin datos recientes");
+        setEst({ ...e, hora: Date.now() }); setErr("");
+      } catch (e) { if (vivo) setErr(e.message || "error"); }
+    };
+    leer();
+    const iv = setInterval(leer, 30000);
+    return () => { vivo = false; clearInterval(iv); };
+  }, [mejor.fuente, mejor.atraso, mejor.media, mejor.desv]);
+
+  return (
+    <div style={{ background: C.bg2, border: `1px solid ${C.line}`, borderLeft: `3px solid ${C.orange}`, borderRadius: 12, padding: "11px 14px", marginBottom: 10 }}>
+      <div style={{ fontSize: 11, color: C.mut2, textTransform: "uppercase", letterSpacing: 0.5 }}>
+        Precio estimado en Chivo ahora · {LADOS[lado]}
+      </div>
+      {est ? (
+        <>
+          <div style={{ ...mono, fontSize: 24, fontWeight: 700, marginTop: 3 }}>{usd(est.precio)}</div>
+          <div style={{ ...mono, fontSize: 11.5, color: C.mut, marginTop: 2 }}>
+            entre {usd0(est.desde)} y {usd0(est.hasta)} · {nombreFuente(mejor.fuente)} {usd0(est.ref)}{mejor.atraso ? ` hace ${mejor.atraso} min` : ""} {pct2(mejor.media)}
+          </div>
+        </>
+      ) : (
+        <div style={{ fontSize: 12.5, color: err ? C.red : C.mut, marginTop: 4 }}>{err ? `No pude leer ${nombreFuente(mejor.fuente)}: ${err}` : "Calculando…"}</div>
+      )}
+    </div>
+  );
+}
+
+/* ---------- Señales de compra y backtesting ---------- */
+const REGLAS = [
+  { id: "rsi30", nombre: "RSI de 14 días bajo 30", regla: { tipo: "rsi", umbral: 30 } },
+  { id: "rsi40", nombre: "RSI de 14 días bajo 40", regla: { tipo: "rsi", umbral: 40 } },
+  { id: "sma200", nombre: "Precio bajo la media de 200 días", regla: { tipo: "sma", n: 200, pct: 0 } },
+  { id: "caida15", nombre: "15% bajo el máximo de 90 días", regla: { tipo: "caida", pct: 15 } },
+  { id: "caida25", nombre: "25% bajo el máximo de 90 días", regla: { tipo: "caida", pct: 25 } },
+];
+const ESTRATEGIAS = [
+  ["dca", "Compra fija", "Compra el aporte completo cada vez."],
+  ["caidas", "Solo en caídas", "Guarda el aporte y compra todo lo guardado cuando se cumple la regla."],
+  ["mixta", "Mitad y mitad", "Compra la mitad cada vez y guarda la otra mitad para las caídas."],
+];
+const PERIODOS = [1, 2, 3, 4];
+
+function SenalesPanel({ price, m }) {
+  const [datos, setDatos] = useState(null); // { velas, fuente, ts }
+  const [error, setError] = useState("");
+  const [cargando, setCargando] = useState(false);
+
+  const cargar = async (forzar = false) => {
+    setCargando(true); setError("");
+    try {
+      if (!forzar) {
+        const c = await storeGet("btc.velasDiarias", null);
+        if (c?.velas?.length && Date.now() - c.ts < 6 * 3600e3) { setDatos(c); return; }
+      }
+      const { velas, fuente } = await velasDiarias(1700);
+      const d = { velas, fuente, ts: Date.now() };
+      setDatos(d);
+      storeSet("btc.velasDiarias", d);
+    } catch (e) {
+      setError(e.message || "error");
+    } finally {
+      setCargando(false);
+    }
+  };
+  useEffect(() => { cargar(); }, []);
+
+  /* la vela de hoy sigue abierta: se completa con el precio en vivo */
+  const velas = useMemo(() => {
+    if (!datos?.velas?.length) return null;
+    const v = datos.velas;
+    const hoy = Math.floor(Date.now() / 1000 / 86400) * 86400;
+    if (price > 0 && v[v.length - 1].t < hoy) return [...v, { t: hoy, o: price, h: price, l: price, c: price }];
+    return v;
+  }, [datos, price]);
+  const lectura = useMemo(() => (velas ? analizar(velas, { precio: price, costoProm: m.costoProm }) : null), [velas, price, m.costoProm]);
+
+  return (
+    <>
+      <div style={{ ...cardBox, padding: 16, marginBottom: 14 }}>
+        <div className="flex items-center justify-between" style={{ gap: 10, flexWrap: "wrap" }}>
+          <SectionTitle icon={Activity}>Señales de compra</SectionTitle>
+          <button onClick={() => cargar(true)} style={{ ...btnGhost, marginBottom: 12 }} disabled={cargando}>
+            <RefreshCw size={13} color={C.mut} className={cargando ? "spin" : ""} /> Actualizar historial
+          </button>
+        </div>
+        {error && <div style={{ fontSize: 12.5, color: C.red, marginBottom: 8 }}>No pude bajar el historial de precios: {error}</div>}
+        {!lectura ? <MiniEmpty text={cargando ? "Bajando el historial diario de BTC…" : "Sin historial todavía."} /> : (
+          <>
+            <div style={{ fontSize: 14, marginBottom: 10 }}>
+              <b style={{ color: lectura.favorables >= 3 ? C.green : lectura.caras >= 3 ? C.red : C.text }}>
+                {lectura.favorables} de {lectura.lista.length}
+              </b> señales favorables para comprar
+              {lectura.caras > 0 && <span style={{ color: C.mut }}> · {lectura.caras} dicen que está caro</span>}
+            </div>
+            <div style={{ display: "grid", gap: 8 }}>
+              {lectura.lista.map((s) => (
+                <div key={s.id} style={{ display: "flex", gap: 10, alignItems: "flex-start", background: C.bg2, border: `1px solid ${C.line}`, borderRadius: 10, padding: "9px 11px" }}>
+                  <span style={{ width: 9, height: 9, borderRadius: 9, background: COLOR_ESTADO[s.estado], marginTop: 5, flex: "0 0 auto" }} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div className="flex justify-between" style={{ gap: 8 }}>
+                      <span style={{ fontSize: 13, fontWeight: 600 }}>{s.titulo}</span>
+                      <span style={{ ...mono, fontSize: 12.5, color: COLOR_ESTADO[s.estado] }}>{s.valor} · {TXT_ESTADO[s.estado]}</span>
+                    </div>
+                    <div style={{ fontSize: 12, color: C.mut, marginTop: 2 }}>{s.texto}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {lectura.tendencia && <div style={{ fontSize: 12, color: C.mut, marginTop: 10 }}>{lectura.tendencia}</div>}
+            <div style={{ fontSize: 11, color: C.mut2, marginTop: 8 }}>
+              Velas diarias de {datos.fuente}, bajadas {new Date(datos.ts).toLocaleString("es-SV", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}. La vela de hoy usa el precio en vivo.
+            </div>
+          </>
+        )}
+      </div>
+      {velas && <BacktestPanel velas={velas} />}
+    </>
+  );
+}
+
+function BacktestPanel({ velas }) {
+  const [aporte, setAporte] = useState("25");
+  const [cada, setCada] = useState(7);
+  const [reglaId, setReglaId] = useState("rsi30");
+  const [costo, setCosto] = useState("0");
+  const [periodo, setPeriodo] = useState(2);
+
+  const regla = REGLAS.find((r) => r.id === reglaId).regla;
+  const resultados = useMemo(() => {
+    const out = {};
+    for (const anios of PERIODOS) out[anios] = backtest(velas, { aporte: num(aporte) || 0, cadaDias: cada, anios, regla, costoPct: num(costo) });
+    return out;
+  }, [velas, aporte, cada, reglaId, costo]);
+  const sel = resultados[periodo];
+
+  const grafico = useMemo(() => {
+    if (!sel) return null;
+    return {
+      precio: velas.filter((v) => v.t >= sel.desde).map((v) => ({ t: v.t, c: v.c })),
+      compras: sel.caidas.compras.map((c) => ({ t: c.t, compra: c.precio })),
+    };
+  }, [sel, velas]);
+
+  return (
+    <div style={{ ...cardBox, padding: 16, marginBottom: 14 }}>
+      <SectionTitle icon={FlaskConical}>Backtesting: ¿cómo le habría ido a cada forma de comprar?</SectionTitle>
+      <div style={{ fontSize: 12.5, color: C.mut, lineHeight: 1.55, marginBottom: 12 }}>
+        Las tres estrategias reciben el mismo dinero en las mismas fechas. Cambia solo <b style={{ color: C.text }}>cuándo</b> se compra.
+        Lo que no se llegó a gastar cuenta como efectivo. Se compra al cierre del día.
+      </div>
+      <div className="grid-form">
+        <Field label="Aporte (USD)">
+          <input inputMode="decimal" value={aporte} onChange={(e) => setAporte(e.target.value)} style={inp} />
+        </Field>
+        <Field label="Cada cuánto">
+          <select value={cada} onChange={(e) => setCada(Number(e.target.value))} style={{ ...inp, fontFamily: "inherit" }}>
+            <option value={7}>Cada semana</option>
+            <option value={14}>Cada 2 semanas</option>
+            <option value={30}>Cada mes</option>
+          </select>
+        </Field>
+        <Field label="Comprar en caídas cuando">
+          <select value={reglaId} onChange={(e) => setReglaId(e.target.value)} style={{ ...inp, fontFamily: "inherit" }}>
+            {REGLAS.map((r) => <option key={r.id} value={r.id}>{r.nombre}</option>)}
+          </select>
+        </Field>
+        <Field label="Costo por compra (%)">
+          <input inputMode="decimal" value={costo} onChange={(e) => setCosto(e.target.value)} style={inp} />
+        </Field>
+      </div>
+
+      <div style={{ marginTop: 14 }}>
+        <Ledger head={["Valor final", ...PERIODOS.map((a) => `${a} año${a > 1 ? "s" : ""}`)]} minWidth={560}>
+          <tr>
+            <td style={tdMut}>Invertido</td>
+            {PERIODOS.map((a) => <td key={a} style={{ ...tdNum, color: C.mut }}>{resultados[a] ? usd0(resultados[a].dca.invertido) : "—"}</td>)}
+          </tr>
+          {ESTRATEGIAS.map(([k, nombre]) => (
+            <tr key={k}>
+              <td style={{ ...tdMut, color: C.text }}>{nombre}</td>
+              {PERIODOS.map((a) => {
+                const r = resultados[a];
+                if (!r) return <td key={a} style={{ ...tdNum, color: C.mut2 }}>sin historia</td>;
+                const x = r[k];
+                return (
+                  <td key={a} style={tdNum}>
+                    {usd0(x.valor)}
+                    {k !== "dca" && <span style={{ fontSize: 11.5, marginLeft: 6, color: x.vsDca >= 0 ? C.green : C.red }}>{pct2(x.vsDca)}</span>}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </Ledger>
+        <div style={{ fontSize: 11.5, color: C.mut2, marginTop: 6 }}>
+          El porcentaje compara contra la compra fija. Si una regla gana en un periodo y pierde en otro, no es confiable.
+        </div>
+      </div>
+
+      <div className="flex" style={{ gap: 6, marginTop: 16, marginBottom: 8, flexWrap: "wrap" }}>
+        {PERIODOS.map((a) => (
+          <button key={a} onClick={() => setPeriodo(a)} disabled={!resultados[a]} style={{ ...btnGhost, padding: "5px 11px",
+            color: periodo === a ? C.orange : C.mut, borderColor: periodo === a ? C.orange : C.line, opacity: resultados[a] ? 1 : 0.4 }}>
+            {a} año{a > 1 ? "s" : ""}
+          </button>
+        ))}
+      </div>
+      {sel && (
+        <>
+          <Ledger head={["Estrategia", "Compras", "Costo promedio", "BTC", "Efectivo sin usar", "Valor final"]} minWidth={600}>
+            {ESTRATEGIAS.map(([k, nombre, desc]) => (
+              <tr key={k} title={desc}>
+                <td style={{ ...tdMut, color: C.text }}>{nombre}</td>
+                <td style={tdNum}>{sel[k].compras.length}</td>
+                <td style={tdNum}>{sel[k].costoProm ? usd0(sel[k].costoProm) : "—"}</td>
+                <td style={tdNum}>{sel[k].btc.toFixed(6)}</td>
+                <td style={tdNum}>{usd0(sel[k].efectivo)}</td>
+                <td style={{ ...tdNum, fontWeight: 600 }}>{usd0(sel[k].valor)}</td>
+              </tr>
+            ))}
+          </Ledger>
+          {grafico && (
+            <div style={{ height: 240, marginTop: 14 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={grafico.precio} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
+                  <CartesianGrid stroke={C.line} strokeDasharray="3 3" />
+                  <XAxis dataKey="t" type="number" domain={["dataMin", "dataMax"]} stroke={C.mut2} fontSize={10.5}
+                    tickFormatter={(t) => new Date(t * 1000).toLocaleDateString("es-SV", { month: "short", year: "2-digit" })} />
+                  <YAxis stroke={C.mut2} fontSize={10.5} width={58} domain={["auto", "auto"]} tickFormatter={(v) => usd0(v)} />
+                  <Tooltip contentStyle={{ background: C.card, border: `1px solid ${C.line}`, borderRadius: 8, fontSize: 12 }}
+                    labelFormatter={(t) => new Date(t * 1000).toLocaleDateString("es-SV")} formatter={(v, n) => [usd0(v), n === "c" ? "Precio" : "Compra en caída"]} />
+                  <Line dataKey="c" stroke={C.orange} dot={false} strokeWidth={1.5} isAnimationActive={false} />
+                  <Scatter data={grafico.compras} dataKey="compra" fill={C.green} isAnimationActive={false} />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+          <div style={{ fontSize: 11.5, color: C.mut2, marginTop: 6 }}>
+            Puntos verdes: días en que la estrategia "Solo en caídas" habría comprado. Del {new Date(sel.desde * 1000).toLocaleDateString("es-SV")} al {new Date(sel.hasta * 1000).toLocaleDateString("es-SV")}.
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /* ================= Componentes UI ================= */
 const cardBox = { background: C.card, border: `1px solid ${C.line}`, borderRadius: 15 };
 const inp = { ...mono, width: "100%", background: C.bg2, border: `1px solid ${C.line}`, color: C.text, borderRadius: 9, padding: "9px 11px", fontSize: 14.5, outline: "none" };
@@ -1569,8 +2027,8 @@ const styleSheet = `
     .price-badge { min-width: 0 !important; max-width: 60vw; }
     .grid-hero { grid-template-columns: minmax(0, 1fr); }
     .al-der { text-align: left; }
-    /* las 5 pestañas caben: icono arriba, texto abajo */
-    .app-nav { display: grid !important; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px !important; overflow: visible !important; }
+    /* las 6 pestañas caben: icono arriba, texto abajo */
+    .app-nav { display: grid !important; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 3px !important; overflow: visible !important; }
     .tab-btn { position: relative; flex-direction: column; gap: 3px !important; padding: 7px 2px !important; font-size: 10.5px !important; min-width: 0; }
     /* las cifras se achican con la pantalla para no salirse de su tarjeta */
     .kpi-val { font-size: clamp(14px, 4.5vw, 20px) !important; overflow-wrap: anywhere; }

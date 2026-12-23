@@ -47,6 +47,8 @@ Puedes elegir entre tres caminos:
 - **Proyección**: simulador de precio con curva de ganancia y escenarios rápidos.
 - **Alertas de precio** dentro de la app, y un bot de Telegram opcional para que
   te avise aunque tengas todo cerrado.
+- **Mercado**: comparador con el precio de Chivo Wallet, señales de compra y
+  backtesting de estrategias (ver abajo).
 - **Respaldos** en `.json`, para migrar de dispositivo o guardar copia.
 - **Instalable** como app en el teléfono (PWA), funciona sin conexión.
 
@@ -60,6 +62,32 @@ bloquea algunas redes móviles con un 403). Nada de esto necesita API key. Cada 
 WebSocket se reconecta solo. Si pasan más de 90 s sin lecturas, el indicador cambia
 de *En vivo* a *Desactualizado*. Puedes escribir el precio a mano tocando el número:
 queda fijo en *Manual* hasta que toques el botón de refrescar.
+
+## Pestaña Mercado
+
+**Precio de Chivo Wallet.** Chivo no publica de dónde toma su precio. Anotas lo que
+marca su pantalla *Convertir* ("1 BTC equivale aprox.") con la hora en que lo viste,
+y la app guarda lo que marcaban Coinbase, Bitso, Kraken y Bitstamp en los 16 minutos
+anteriores. Con 3 cotizaciones o más busca la fuente y el atraso (0 a 15 min) que
+mejor explican a Chivo: la combinación cuya diferencia con Chivo varía menos. La
+media de esa diferencia es el margen de Chivo, y con ella muestra el **precio
+estimado en Chivo** en vivo. Compra y venta se calibran por separado. Con 10 a 20
+cotizaciones en distintas horas el resultado es confiable. También puedes calcular
+la cotización con lo que pagaste y recibiste en una conversión ya hecha. Bitso solo
+sirve para momentos de los últimos 10 minutos y Kraken para las últimas 12 horas.
+
+**Señales de compra.** Con velas diarias (Coinbase, o Bitstamp/Kraken de respaldo,
+guardadas 6 h en el navegador) lee el RSI de 14 días, la media de 200 días, las
+bandas de Bollinger de 20 días, la caída desde el máximo de 90 días y tu costo
+promedio, y marca cada una como favorable, neutral o cara. No predicen el precio.
+
+**Backtesting.** Compara tres formas de invertir el mismo aporte periódico en 1, 2,
+3 y 4 años: compra fija (DCA), solo en caídas (guarda el aporte y compra cuando se
+cumple la regla elegida) y mitad y mitad. Todas reciben el mismo dinero en las
+mismas fechas; lo no gastado cuenta como efectivo. Una regla que gana en un periodo
+y pierde en otro no es confiable.
+
+La lógica está en `src/lib/` sin dependencias de React, y la usa también el bot.
 
 ## Publicar en GitHub Pages
 
@@ -81,7 +109,10 @@ inicio*.
 ├── bot/                    # bot de Telegram para alertas 24/7
 └── src/
     ├── main.jsx            # punto de entrada y registro del service worker
-    └── App.jsx             # toda la aplicación
+    ├── App.jsx             # toda la interfaz
+    └── lib/
+        ├── mercado.js      # precios y velas de Coinbase, Bitso, Kraken y Bitstamp
+        └── indicadores.js  # RSI, medias, Bollinger, señales, backtest y calibración de Chivo
 ```
 
 ## Aviso
