@@ -134,8 +134,9 @@ const ICONO = { favorable: "🟢", neutral: "⚪", caro: "🔴" };
 
 function textoSenales(l) {
   const filas = l.lista.map((s) => `${ICONO[s.estado]} <b>${s.titulo}</b>: ${s.valor}\n   ${s.texto}`);
-  return `<b>Señales de compra</b> · BTC ${usd0(l.precio)}\n` +
-    `<b>${l.favorables} de ${l.lista.length}</b> favorables${l.caras ? `, ${l.caras} dicen que está caro` : ""}\n\n` +
+  return `<b>Señales</b> · BTC ${usd0(l.precio)}\n` +
+    `Para comprar: <b>${l.favorables} de ${l.lista.length}</b> · Para vender: <b>${l.caras} de ${l.lista.length}</b>\n` +
+    `🟢 compra · ⚪ neutral · 🔴 venta\n\n` +
     filas.join("\n") + (l.tendencia ? `\n\n${l.tendencia}` : "") +
     `\n\n<i>No predicen el precio: dicen dónde está frente a su propio pasado reciente.</i>`;
 }
@@ -157,7 +158,7 @@ const AYUDA = `<b>Alertas de BTC</b>
 
 <b>Señales y Chivo</b>
 /senales — cómo están hoy RSI, media de 200 días, Bollinger y caída desde el máximo
-/avisos on|off — avisarme cuando el RSI baje del umbral o el precio baje de la media de 200 días
+/avisos on|off — avisarme cuando el RSI baje del umbral (compra), pase de 100 menos el umbral (venta) o el precio baje de la media de 200 días
 /umbral 30 — umbral de RSI para /avisos
 /costo 52000 — tu costo promedio: aviso cuando el precio lo cruce
 /margen -1.1 — diferencia de Chivo en %, para mostrar su precio estimado
@@ -313,17 +314,20 @@ async function vigilarSenales() {
     if (!l || l.rsi == null) continue;
     const s = (estado.senales[chatId] ||= {});
     const rsiBajo = l.rsi < c.umbral;
+    const rsiAlto = l.rsi > 100 - c.umbral;
     const bajoMedia = l.sma200 != null && l.precio < l.sma200;
     const avisos = [];
     if (s.armado) {
       if (rsiBajo && !s.rsiBajo) avisos.push(`RSI de 14 días en ${l.rsi.toFixed(0)}, bajo tu umbral de ${c.umbral}.`);
       if (bajoMedia && !s.bajoMedia) avisos.push(`El precio bajó de la media de 200 días (${usd0(l.sma200)}).`);
+      if (rsiAlto && !s.rsiAlto) avisos.push(`🔴 Señal de venta: RSI de 14 días en ${l.rsi.toFixed(0)}, sobre ${100 - c.umbral}.`);
     }
     // se rearman con holgura: RSI 5 puntos sobre el umbral, precio 1% sobre la media
     s.rsiBajo = rsiBajo || (s.rsiBajo && l.rsi < c.umbral + 5);
+    s.rsiAlto = rsiAlto || (s.rsiAlto && l.rsi > 100 - c.umbral - 5);
     s.bajoMedia = bajoMedia || (s.bajoMedia && l.sma200 != null && l.precio < l.sma200 * 1.01);
     s.armado = true;
-    if (avisos.length) await enviar(chatId, `📉 <b>Señal de compra</b>\n${avisos.join("\n")}\n\n${textoSenales(l)}`);
+    if (avisos.length) await enviar(chatId, `📣 <b>Aviso de señales</b>\n${avisos.join("\n")}\n\n${textoSenales(l)}`);
   }
 }
 

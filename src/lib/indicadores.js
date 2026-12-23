@@ -87,7 +87,7 @@ export function analizar(velas, { precio, costoProm } = {}) {
       id: "rsi", titulo: "RSI de 14 días", valor: r.toFixed(0),
       estado: r < 30 ? "favorable" : r > 70 ? "caro" : "neutral",
       texto: r < 30 ? "Por debajo de 30: el precio cayó rápido en dos semanas (sobreventa)."
-        : r > 70 ? "Por encima de 70: subió rápido en dos semanas (sobrecompra)."
+        : r > 70 ? "Por encima de 70: subió rápido en dos semanas (sobrecompra). Zona de venta."
         : "Entre 30 y 70: sin exceso en ningún sentido.",
     });
   }
@@ -97,7 +97,7 @@ export function analizar(velas, { precio, costoProm } = {}) {
       id: "sma200", titulo: "Media de 200 días", valor: pctTxt(d),
       estado: d < 0 ? "favorable" : d > 0.25 ? "caro" : "neutral",
       texto: d < 0 ? "El precio está por debajo de su promedio de 200 días."
-        : d > 0.25 ? "Más de 25% por encima de su promedio de 200 días."
+        : d > 0.25 ? "Más de 25% por encima de su promedio de 200 días: estirado, zona de venta."
         : "Por encima de su promedio de 200 días, sin alejarse mucho.",
     });
   }
@@ -106,7 +106,7 @@ export function analizar(velas, { precio, costoProm } = {}) {
       id: "bollinger", titulo: "Bandas de Bollinger (20 días)", valor: p < bb.abajo ? "bajo la banda" : p > bb.arriba ? "sobre la banda" : "dentro",
       estado: p < bb.abajo ? "favorable" : p > bb.arriba ? "caro" : "neutral",
       texto: p < bb.abajo ? "Por debajo de la banda inferior: inusualmente bajo para el último mes."
-        : p > bb.arriba ? "Por encima de la banda superior: inusualmente alto para el último mes."
+        : p > bb.arriba ? "Por encima de la banda superior: inusualmente alto para el último mes. Zona de venta."
         : "Dentro del rango normal del último mes.",
     });
   }
@@ -114,15 +114,16 @@ export function analizar(velas, { precio, costoProm } = {}) {
     id: "caida90", titulo: "Caída desde el máximo de 90 días", valor: pctTxt(caida),
     estado: caida <= -0.2 ? "favorable" : caida >= -0.03 ? "caro" : "neutral",
     texto: caida <= -0.2 ? "Está 20% o más por debajo del máximo de los últimos 3 meses."
-      : caida >= -0.03 ? "Está casi en el máximo de los últimos 3 meses."
+      : caida >= -0.03 ? "Está casi en el máximo de los últimos 3 meses: buen momento para vender una parte."
       : "Algo por debajo del máximo de los últimos 3 meses.",
   });
   if (costoProm > 0) {
     const d = p / costoProm - 1;
     lista.push({
       id: "costo", titulo: "Frente a tu costo promedio", valor: pctTxt(d),
-      estado: d < 0 ? "favorable" : "neutral",
+      estado: d < 0 ? "favorable" : d >= 0.3 ? "caro" : "neutral",
       texto: d < 0 ? "Comprar ahora baja tu costo promedio."
+        : d >= 0.3 ? "Vas 30% o más en ganancia: zona para vender una parte y asegurarla."
         : "Comprar ahora sube tu costo promedio.",
     });
   }
@@ -299,4 +300,154 @@ export function estimarChivo(mejor, serieFuente, ahoraSeg) {
   const centro = ref * (1 + mejor.media);
   const margen = ref * (mejor.desv || 0);
   return { precio: centro, desde: centro - margen, hasta: centro + margen, ref };
+}
+
+/* ===================== Probabilidades y zonas ===================== */
+
+function cuantil(ordenados, q) {
+  if (!ordenados.length) return null;
+  const pos = (ordenados.length - 1) * q;
+  const a = Math.floor(pos), b = Math.ceil(pos);
+  return ordenados[a] + (ordenados[b] - ordenados[a]) * (pos - a);
+}
+
+/**
+ * Qué pasó en el historial `horizonte` días después de cada día, para dar probabilidades
+ * y zonas en vez de un precio exacto.
+ *
+ * Para cada día del pasado mide: el cambio al cierre `horizonte` días después, lo más que
+ * llegó a bajar y lo más que llegó a subir en ese lapso. Lo hace con todo el historial y
+ * con los "días parecidos a hoy": RSI a 8 puntos del de hoy y del mismo lado de la media
+ * de 200 días.
+ *
+ * Zona de compra: entre el nivel que el precio tocó a la baja en la mitad de los casos y
+ * el que tocó en uno de cada cuatro. Zona de venta: lo mismo hacia arriba.
+ *
+ * Los casos se solapan (días seguidos comparten casi el mismo futuro), así que son menos
+ * independientes de lo que parece el número de muestras.
+ */
+export function probabilidades(velas, { horizonte = 30, precio, niveles = [5, 10, 15, 20, 30] } = {}) {
+  if (!Array.isArray(velas) || velas.length < 260 + horizonte) return null;
+  const c = velas.map((v) => v.c);
+  const ult = c.length - 1;
+  const p = precio > 0 ? precio : c[ult];
+  c[ult] = p;
+  const r = rsi(c, 14);
+  const m200 = sma(c, 200);
+  const rsiHoy = r[ult];
+  const bajoHoy = m200[ult] != null && p < m200[ult];
+
+  const todos = [], parecidos = [];
+  for (let i = 200; i + horizonte <= ult; i++) {
+    let min = Infinity, max = -Infinity;
+    for (let j = i + 1; j <= i + horizonte; j++) {
+      min = Math.min(min, velas[j].l, c[j]);
+      max = Math.max(max, velas[j].h, c[j]);
+    }
+    const caso = { ret: c[i + horizonte] / c[i] - 1, baja: min / c[i] - 1, sube: max / c[i] - 1 };
+    todos.push(caso);
+    if (rsiHoy != null && r[i] != null && Math.abs(r[i] - rsiHoy) <= 8 && (c[i] < m200[i]) === bajoHoy) parecidos.push(caso);
+  }
+
+  const resumir = (casos) => {
+    const n = casos.length;
+    if (!n) return { n: 0 };
+    const ret = casos.map((x) => x.ret).sort((a, b) => a - b);
+    const baja = casos.map((x) => x.baja).sort((a, b) => a - b);
+    const sube = casos.map((x) => x.sube).sort((a, b) => a - b);
+    return {
+      n,
+      pSube: casos.filter((x) => x.ret > 0).length / n,
+      ret: { p10: cuantil(ret, 0.1), p25: cuantil(ret, 0.25), p50: cuantil(ret, 0.5), p75: cuantil(ret, 0.75), p90: cuantil(ret, 0.9) },
+      // baja ordenada de más negativo a menos: el 50% de los casos bajó al menos hasta el cuantil 0.5
+      zonaCompra: { mitad: cuantil(baja, 0.5), cuarto: cuantil(baja, 0.25) },
+      zonaVenta: { mitad: cuantil(sube, 0.5), cuarto: cuantil(sube, 0.75) },
+      toques: niveles.map((x) => ({
+        pct: x,
+        baja: casos.filter((k) => k.baja <= -x / 100).length / n,
+        sube: casos.filter((k) => k.sube >= x / 100).length / n,
+      })),
+    };
+  };
+
+  const todo = resumir(todos);
+  const par = resumir(parecidos);
+  const base = par.n >= 40 ? par : todo;
+  return {
+    horizonte, precio: p, rsiHoy, bajoHoy,
+    todo, parecidos: par,
+    usaParecidos: base === par,
+    zonaCompra: { desde: p * (1 + base.zonaCompra.cuarto), hasta: p * (1 + base.zonaCompra.mitad) },
+    zonaVenta: { desde: p * (1 + base.zonaVenta.mitad), hasta: p * (1 + base.zonaVenta.cuarto) },
+  };
+}
+
+/* ===================== Tus compras reales contra compra fija ===================== */
+
+/**
+ * Compara tus compras reales contra haber invertido el mismo dinero en partes iguales
+ * cada semana, entre tu primera y tu última compra, al cierre de cada día de compra.
+ * compras: [{ fecha: "AAAA-MM-DD", btc, precio, fee }]
+ */
+export function compararConDca(compras, velas, { cadaDias = 7 } = {}) {
+  const validas = (compras || []).filter((c) => Number(c.btc) > 0 && Number(c.precio) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(c.fecha));
+  if (validas.length < 2 || !velas?.length) return null;
+  const seg = (f) => Date.parse(f + "T00:00:00Z") / 1000;
+  const fechas = validas.map((c) => seg(c.fecha)).sort((a, b) => a - b);
+  const desde = fechas[0], hasta = fechas[fechas.length - 1];
+  if (hasta - desde < 14 * 86400 || desde < velas[0].t) return null;
+
+  const invertido = validas.reduce((a, c) => a + Number(c.btc) * Number(c.precio) + (Number(c.fee) || 0), 0);
+  const btcReal = validas.reduce((a, c) => a + Number(c.btc), 0);
+  const cierreEn = (t) => {
+    let mejor = null;
+    for (const v of velas) { if (v.t <= t) mejor = v; else break; }
+    return mejor?.c || null;
+  };
+  const fechasDca = [];
+  for (let t = desde; t <= hasta; t += cadaDias * 86400) fechasDca.push(t);
+  const parte = invertido / fechasDca.length;
+  let btcDca = 0;
+  for (const t of fechasDca) { const c = cierreEn(t); if (c) btcDca += parte / c; }
+  return {
+    desde, hasta, compras: validas.length, aportes: fechasDca.length, parte, invertido,
+    real: { btc: btcReal, costoProm: invertido / btcReal },
+    dca: { btc: btcDca, costoProm: btcDca ? invertido / btcDca : 0 },
+    ventaja: btcDca ? btcReal / btcDca - 1 : 0, // >0: tus compras consiguieron más BTC que la compra fija
+  };
+}
+
+/* ===================== Promediar a la baja ===================== */
+
+/**
+ * Cuánto comprar al precio `precio` para que tu costo promedio baje a `meta`.
+ * Solo tiene solución si precio < meta < costo.
+ */
+export function promediar({ saldoBtc, costo, precio, meta }) {
+  if (!(saldoBtc > 0 && costo > 0 && precio > 0)) return { error: "faltan datos" };
+  if (precio >= costo) return { error: "sin pérdida" };
+  if (!(meta > precio && meta < costo)) return { error: "meta fuera de rango" };
+  const btc = (saldoBtc * (costo - meta)) / (meta - precio);
+  return {
+    btc,
+    usd: btc * precio,
+    ...situacion(saldoBtc, costo, precio),
+    despues: situacion(saldoBtc + btc, meta, precio),
+  };
+}
+
+/** Qué pasa con tu costo si inviertes `usd` al precio `precio`. */
+export function conCompra({ saldoBtc, costo, precio, usd }) {
+  const btc = usd / precio;
+  const nuevoCosto = (saldoBtc * costo + usd) / (saldoBtc + btc);
+  return { usd, btc, ...situacion(saldoBtc + btc, nuevoCosto, precio) };
+}
+
+function situacion(saldo, costo, precio) {
+  return {
+    saldo, costo,
+    expuesto: saldo * costo,                 // dinero que tienes metido en BTC
+    perdida: saldo * (precio - costo),       // pérdida si vendieras todo hoy
+    subidaNecesaria: costo / precio - 1,     // cuánto debe subir BTC para salir sin pérdida
+  };
 }

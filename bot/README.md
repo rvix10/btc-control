@@ -59,7 +59,7 @@ puede escribirte. Sin ese paso Telegram no permite que el bot inicie la conversa
 | `/borrar a1b2c3` | Borra una alerta por su id |
 | `/borrar todo` | Borra todas las tuyas |
 | `/senales` | RSI, media de 200 días, Bollinger y caída desde el máximo de 90 días |
-| `/avisos on` | Avisa cuando el RSI baje del umbral o el precio baje de la media de 200 días (revisa cada 15 min) |
+| `/avisos on` | Avisa cuando el RSI baje del umbral (compra), pase de 100 menos el umbral (venta, 70 con el umbral de 30) o el precio baje de la media de 200 días. Revisa cada 15 min |
 | `/umbral 30` | Umbral de RSI para `/avisos` |
 | `/costo 52000` | Tu costo promedio: avisa cuando el precio lo cruce hacia abajo o hacia arriba |
 | `/margen -1.1` | Diferencia de Chivo en %, sale de la pestaña Mercado. `/precio` muestra el precio estimado en Chivo |

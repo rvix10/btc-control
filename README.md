@@ -81,6 +81,27 @@ guardadas 6 h en el navegador) lee el RSI de 14 días, la media de 200 días, la
 bandas de Bollinger de 20 días, la caída desde el máximo de 90 días y tu costo
 promedio, y marca cada una como favorable, neutral o cara. No predicen el precio.
 
+**Señales de venta.** Las mismas lecturas marcan zona de venta cuando el RSI pasa de
+70, el precio está más de 25% sobre su media de 200 días, sobre la banda superior de
+Bollinger, casi en el máximo de 90 días o cuando vas 30% o más en ganancia.
+
+**Probabilidades y zonas.** Para 7, 30 o 90 días mira qué pasó en el historial después
+de cada día, sobre todo en los días parecidos a hoy (RSI a 8 puntos y del mismo lado de
+la media de 200 días). Muestra cuántas veces terminó más arriba, una zona de compra
+(el nivel que el precio tocó a la baja en la mitad de los casos y en uno de cada
+cuatro), una zona de venta (lo mismo hacia arriba) y la probabilidad de tocar ±5% a
+±30%. Son frecuencias del pasado, no un pronóstico.
+
+**Promediar a la baja.** Automática: toma tu saldo, tu costo promedio y el precio en
+vivo. Si estás en pérdida muestra cuánto comprar hoy para recortar 25%, 50% y 75% la
+distancia entre tu costo y el precio, cuánto tendría que subir BTC para salir sin
+pérdida antes y después, y cuánto dinero quedaría expuesto. Acepta otro precio (por
+ejemplo el de Chivo) y una meta de costo propia.
+
+**Tus compras contra compra fija.** Compara el bitcoin que conseguiste con tus compras
+contra repartir el mismo dinero en partes iguales cada semana entre tu primera y tu
+última compra.
+
 **Backtesting.** Compara tres formas de invertir el mismo aporte periódico en 1, 2,
 3 y 4 años: compra fija (DCA), solo en caídas (guarda el aporte y compra cuando se
 cumple la regla elegida) y mitad y mitad. Todas reciben el mismo dinero en las

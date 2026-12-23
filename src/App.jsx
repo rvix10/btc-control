@@ -9,7 +9,7 @@ import {
   Pencil, Check, X, Upload, Download, RotateCcw, Bell, BellRing, Activity, Scale, FlaskConical,
 } from "lucide-react";
 import { FUENTES_MERCADO, minutosAlrededor, velasDiarias } from "./lib/mercado.js";
-import { analizar, backtest, calibrar, estimarChivo, precioEn } from "./lib/indicadores.js";
+import { analizar, backtest, calibrar, estimarChivo, precioEn, probabilidades, compararConDca, promediar, conCompra } from "./lib/indicadores.js";
 
 /* ---------- Paleta (estilo "libro mayor" / terminal) ---------- */
 const C = {
@@ -454,7 +454,7 @@ export default function App() {
         {tab === "retiros" && <Retiros withdrawals={withdrawals} setWithdrawals={setWithdrawals} price={price} costoProm={m.costoProm} saldoBTC={m.saldoBTC} />}
         {tab === "proy" && <Proyeccion m={m} price={price} setPrice={setPrice} />}
         {tab === "alertas" && <Alertas alerts={alerts} setAlerts={setAlerts} price={price} m={m} />}
-        {tab === "mercado" && <Mercado price={price} m={m} chivo={chivo} setChivo={setChivo} />}
+        {tab === "mercado" && <Mercado price={price} m={m} chivo={chivo} setChivo={setChivo} purchases={purchases} />}
         </>
         )}
       </div>
@@ -1481,13 +1481,14 @@ const ahoraLocal = () => {
 const horaCorta = (seg) => new Date(seg * 1000).toLocaleString("es-SV", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 const pct2 = (x) => `${x >= 0 ? "+" : ""}${(x * 100).toFixed(2)}%`;
 const COLOR_ESTADO = { favorable: C.green, neutral: C.mut2, caro: C.red };
-const TXT_ESTADO = { favorable: "favorable", neutral: "neutral", caro: "caro" };
+const TXT_ESTADO = { favorable: "compra", neutral: "neutral", caro: "venta" };
 
-function Mercado({ price, m, chivo, setChivo }) {
+function Mercado({ price, m, chivo, setChivo, purchases }) {
   return (
     <div>
       <ChivoPanel chivo={chivo} setChivo={setChivo} price={price} />
-      <SenalesPanel price={price} m={m} />
+      <Promediar m={m} price={price} />
+      <SenalesPanel price={price} m={m} purchases={purchases} />
       <p style={{ fontSize: 11.5, color: C.mut2, marginTop: 14, lineHeight: 1.6 }}>
         Nada de esto predice el precio. Las señales dicen dónde está BTC respecto a su propio pasado reciente,
         y el backtest dice cómo le habría ido a cada regla con los precios de antes, lo que no garantiza que se repita.
@@ -1711,7 +1712,7 @@ const ESTRATEGIAS = [
 ];
 const PERIODOS = [1, 2, 3, 4];
 
-function SenalesPanel({ price, m }) {
+function SenalesPanel({ price, m, purchases }) {
   const [datos, setDatos] = useState(null); // { velas, fuente, ts }
   const [error, setError] = useState("");
   const [cargando, setCargando] = useState(false);
@@ -1749,7 +1750,7 @@ function SenalesPanel({ price, m }) {
     <>
       <div style={{ ...cardBox, padding: 16, marginBottom: 14 }}>
         <div className="flex items-center justify-between" style={{ gap: 10, flexWrap: "wrap" }}>
-          <SectionTitle icon={Activity}>Señales de compra</SectionTitle>
+          <SectionTitle icon={Activity}>Señales de compra y venta</SectionTitle>
           <button onClick={() => cargar(true)} style={{ ...btnGhost, marginBottom: 12 }} disabled={cargando}>
             <RefreshCw size={13} color={C.mut} className={cargando ? "spin" : ""} /> Actualizar historial
           </button>
@@ -1757,11 +1758,9 @@ function SenalesPanel({ price, m }) {
         {error && <div style={{ fontSize: 12.5, color: C.red, marginBottom: 8 }}>No pude bajar el historial de precios: {error}</div>}
         {!lectura ? <MiniEmpty text={cargando ? "Bajando el historial diario de BTC…" : "Sin historial todavía."} /> : (
           <>
-            <div style={{ fontSize: 14, marginBottom: 10 }}>
-              <b style={{ color: lectura.favorables >= 3 ? C.green : lectura.caras >= 3 ? C.red : C.text }}>
-                {lectura.favorables} de {lectura.lista.length}
-              </b> señales favorables para comprar
-              {lectura.caras > 0 && <span style={{ color: C.mut }}> · {lectura.caras} dicen que está caro</span>}
+            <div style={{ fontSize: 14, marginBottom: 10, display: "flex", gap: 18, flexWrap: "wrap" }}>
+              <span>Para comprar: <b style={{ color: lectura.favorables >= 3 ? C.green : C.text }}>{lectura.favorables} de {lectura.lista.length}</b></span>
+              <span>Para vender: <b style={{ color: lectura.caras >= 3 ? C.red : C.text }}>{lectura.caras} de {lectura.lista.length}</b></span>
             </div>
             <div style={{ display: "grid", gap: 8 }}>
               {lectura.lista.map((s) => (
@@ -1784,6 +1783,8 @@ function SenalesPanel({ price, m }) {
           </>
         )}
       </div>
+      {velas && <ZonasPanel velas={velas} price={price} />}
+      {velas && <EstrategiaReal purchases={purchases} velas={velas} price={price} />}
       {velas && <BacktestPanel velas={velas} />}
     </>
   );
@@ -1908,6 +1909,197 @@ function BacktestPanel({ velas }) {
           )}
           <div style={{ fontSize: 11.5, color: C.mut2, marginTop: 6 }}>
             Puntos verdes: días en que la estrategia "Solo en caídas" habría comprado. Del {new Date(sel.desde * 1000).toLocaleDateString("es-SV")} al {new Date(sel.hasta * 1000).toLocaleDateString("es-SV")}.
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ---------- Probabilidades y zonas ---------- */
+const pct0 = (x) => `${Math.round(x * 100)}%`;
+function ZonasPanel({ velas, price }) {
+  const [h, setH] = useState(30);
+  const z = useMemo(() => probabilidades(velas, { horizonte: h, precio: price }), [velas, price, h]);
+  if (!z) return null;
+  const base = z.usaParecidos ? z.parecidos : z.todo;
+  return (
+    <div style={{ ...cardBox, padding: 16, marginBottom: 14 }}>
+      <div className="flex items-center justify-between" style={{ gap: 10, flexWrap: "wrap" }}>
+        <SectionTitle icon={Target}>Probabilidades y zonas</SectionTitle>
+        <div className="flex" style={{ gap: 6, marginBottom: 12 }}>
+          {[7, 30, 90].map((d) => (
+            <button key={d} onClick={() => setH(d)} style={{ ...btnGhost, padding: "5px 11px",
+              color: h === d ? C.orange : C.mut, borderColor: h === d ? C.orange : C.line }}>{d} días</button>
+          ))}
+        </div>
+      </div>
+      <div className="grid-hero">
+        <HeroStat label={`Zona de compra · próximos ${h} días`} accent={C.green}
+          value={`${usd0(z.zonaCompra.desde)} – ${usd0(z.zonaCompra.hasta)}`}
+          sub={`${pct2(z.zonaCompra.hasta / z.precio - 1)} a ${pct2(z.zonaCompra.desde / z.precio - 1)} del precio de hoy`} />
+        <HeroStat label={`Zona de venta · próximos ${h} días`} accent={C.red}
+          value={`${usd0(z.zonaVenta.desde)} – ${usd0(z.zonaVenta.hasta)}`}
+          sub={`${pct2(z.zonaVenta.desde / z.precio - 1)} a ${pct2(z.zonaVenta.hasta / z.precio - 1)} del precio de hoy`} />
+      </div>
+      <div style={{ fontSize: 12.5, color: C.mut, lineHeight: 1.55, marginTop: 12 }}>
+        En los {base.n} casos {z.usaParecidos ? "del historial parecidos a hoy" : "del historial"}, BTC terminó más arriba
+        {" "}<b style={{ color: C.text }}>{pct0(base.pSube)}</b> de las veces después de {h} días
+        {z.usaParecidos && <> (con todo el historial, {pct0(z.todo.pSube)})</>}.
+        La zona de compra va del nivel que el precio tocó a la baja en la mitad de esos casos al que tocó en uno de cada cuatro;
+        la de venta, lo mismo hacia arriba.
+        {z.usaParecidos
+          ? <> "Parecidos a hoy" son los días con RSI a 8 puntos de {z.rsiHoy?.toFixed(0)} y el precio {z.bajoHoy ? "bajo" : "sobre"} su media de 200 días.</>
+          : <> Hay pocos días parecidos a hoy, así que uso todo el historial.</>}
+      </div>
+      <div style={{ marginTop: 12 }}>
+        <Ledger head={[`Probabilidad de tocar en ${h} días`, ...base.toques.map((t) => `±${t.pct}%`)]} minWidth={520}>
+          <tr>
+            <td style={{ ...tdMut, color: C.green }}>Baja a</td>
+            {base.toques.map((t) => <td key={t.pct} style={tdNum}>{usd0(z.precio * (1 - t.pct / 100))}<span style={{ color: C.mut, marginLeft: 6 }}>{pct0(t.baja)}</span></td>)}
+          </tr>
+          <tr>
+            <td style={{ ...tdMut, color: C.red }}>Sube a</td>
+            {base.toques.map((t) => <td key={t.pct} style={tdNum}>{usd0(z.precio * (1 + t.pct / 100))}<span style={{ color: C.mut, marginLeft: 6 }}>{pct0(t.sube)}</span></td>)}
+          </tr>
+        </Ledger>
+      </div>
+      <div style={{ fontSize: 11.5, color: C.mut2, marginTop: 8 }}>
+        Son frecuencias del pasado, no una promesa. Los casos se solapan (días seguidos comparten casi el mismo futuro), así que hay menos información de la que sugiere el número de casos.
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Promediar a la baja (automática) ---------- */
+function Promediar({ m, price }) {
+  const [precioTxt, setPrecioTxt] = useState("");
+  const [metaTxt, setMetaTxt] = useState("");
+  const saldo = m.saldoBTC, costo = m.costoProm;
+  const precio = num(precioTxt) || price;
+  const hayPerdida = saldo > 0 && costo > 0 && precio > 0 && precio < costo;
+
+  if (!(saldo > 0 && costo > 0)) {
+    return (
+      <div style={{ ...cardBox, padding: 16, marginBottom: 14 }}>
+        <SectionTitle icon={Scale}>Promediar a la baja</SectionTitle>
+        <MiniEmpty text="Registra tus compras para calcular tu costo promedio." />
+      </div>
+    );
+  }
+  const hoy = { saldo, costo, perdida: saldo * (precio - costo), subidaNecesaria: costo / precio - 1, expuesto: saldo * costo };
+  // metas automáticas: recortar 25%, 50% y 75% la distancia entre tu costo y el precio de hoy
+  const metas = hayPerdida ? [0.25, 0.5, 0.75].map((f) => costo - (costo - precio) * f) : [];
+  const metaPropia = num(metaTxt);
+  const filas = [...metas.map((meta) => ({ meta, auto: true })), ...(metaPropia ? [{ meta: metaPropia, auto: false }] : [])]
+    .map((f) => ({ ...f, r: promediar({ saldoBtc: saldo, costo, precio, meta: f.meta }) }));
+  const montos = [50, 100, 250, 500];
+
+  return (
+    <div style={{ ...cardBox, padding: 16, marginBottom: 14 }}>
+      <SectionTitle icon={Scale}>Promediar a la baja</SectionTitle>
+      <div className="grid-kpi">
+        <Kpi label="Tu costo promedio" value={usd0(costo)} sub={btc(saldo)} />
+        <Kpi label="Precio de hoy" value={usd0(precio)} sub={precioTxt ? "escrito a mano" : "en vivo"} />
+        <Kpi label={hayPerdida ? "Pérdida si vendes hoy" : "Ganancia si vendes hoy"} value={usd(hoy.perdida)} color={hayPerdida ? C.red : C.green} />
+        <Kpi label="Para salir sin pérdida" value={hayPerdida ? `BTC debe subir ${pct2(hoy.subidaNecesaria)}` : "ya estás arriba"} color={hayPerdida ? C.orange : C.green} />
+      </div>
+
+      {!hayPerdida ? (
+        <div style={{ fontSize: 12.5, color: C.mut, marginTop: 12 }}>
+          El precio está sobre tu costo promedio: no hay pérdida que nivelar. Si compras ahora, tu costo promedio sube.
+        </div>
+      ) : (
+        <>
+          <div style={{ fontSize: 12.5, color: C.mut, lineHeight: 1.55, marginTop: 12 }}>
+            Comprar a este precio no borra la pérdida de hoy: baja el precio al que sales sin perder. Bajar el costo hasta el precio de hoy
+            es imposible con una sola compra; cuanto más te acercas, más dinero hace falta.
+          </div>
+          <div style={{ marginTop: 10 }}>
+            <Ledger head={["Bajar tu costo a", "Comprar hoy", "BTC debe subir", "Dinero expuesto", "Pérdida si vendes hoy"]} minWidth={600}>
+              {filas.map(({ meta, auto, r }) => (
+                <tr key={meta + (auto ? "a" : "p")}>
+                  <td style={{ ...tdNum, textAlign: "left", fontWeight: 600 }}>{usd0(meta)}{!auto && <span style={{ color: C.mut2, fontWeight: 400 }}> · tu meta</span>}</td>
+                  {r.error ? (
+                    <td colSpan={4} style={{ ...tdMut, color: C.red }}>La meta debe estar entre {usd0(precio)} y {usd0(costo)}.</td>
+                  ) : (
+                    <>
+                      <td style={{ ...tdNum, color: C.orange, fontWeight: 600 }}>{usd(r.usd)}</td>
+                      <td style={tdNum}>{pct2(r.despues.subidaNecesaria)} <span style={{ color: C.mut2 }}>(hoy {pct2(r.subidaNecesaria)})</span></td>
+                      <td style={tdNum}>{usd0(r.despues.expuesto)} <span style={{ color: C.red }}>+{usd0(r.usd)}</span></td>
+                      <td style={{ ...tdNum, color: C.mut }}>{usd(r.despues.perdida)}</td>
+                    </>
+                  )}
+                </tr>
+              ))}
+            </Ledger>
+          </div>
+          <div style={{ fontSize: 11.5, color: C.mut2, marginTop: 10, marginBottom: 6 }}>Y si compras un monto fijo:</div>
+          <Ledger head={["Si compras", "Tu costo queda en", "BTC debe subir", "Dinero expuesto"]} minWidth={480}>
+            {montos.map((usdX) => {
+              const r = conCompra({ saldoBtc: saldo, costo, precio, usd: usdX });
+              return (
+                <tr key={usdX}>
+                  <td style={{ ...tdNum, textAlign: "left" }}>{usd0(usdX)}</td>
+                  <td style={tdNum}>{usd0(r.costo)}</td>
+                  <td style={tdNum}>{pct2(r.subidaNecesaria)}</td>
+                  <td style={tdNum}>{usd0(r.expuesto)}</td>
+                </tr>
+              );
+            })}
+          </Ledger>
+        </>
+      )}
+
+      <div className="flex" style={{ gap: 10, marginTop: 12, flexWrap: "wrap" }}>
+        <Field label="Otro precio (opcional, ej. el de Chivo)">
+          <input inputMode="decimal" value={precioTxt} onChange={(e) => setPrecioTxt(e.target.value)} placeholder={String(Math.round(price) || "")} style={{ ...inp, width: 170 }} />
+        </Field>
+        {hayPerdida && (
+          <Field label="Tu meta de costo (opcional)">
+            <input inputMode="decimal" value={metaTxt} onChange={(e) => setMetaTxt(e.target.value)} placeholder={String(Math.round((costo + precio) / 2))} style={{ ...inp, width: 170 }} />
+          </Field>
+        )}
+      </div>
+      <div style={{ fontSize: 11.5, color: C.mut2, marginTop: 8 }}>
+        Toma solo tu costo promedio y tu saldo de las compras y retiros registrados, y el precio en vivo. "Dinero expuesto" es lo que tendrías metido en BTC a tu costo.
+        Promediar a la baja solo recupera si el precio vuelve a subir; si sigue bajando, la pérdida crece con el dinero nuevo.
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Tus compras reales contra compra fija ---------- */
+function EstrategiaReal({ purchases, velas, price }) {
+  const r = useMemo(() => compararConDca(purchases, velas), [purchases, velas]);
+  return (
+    <div style={{ ...cardBox, padding: 16, marginBottom: 14 }}>
+      <SectionTitle icon={ShoppingCart}>Tus compras contra comprar fijo cada semana</SectionTitle>
+      {!r ? (
+        <MiniEmpty text="Hacen falta al menos 2 compras con 2 semanas o más entre la primera y la última, dentro del historial de precios." />
+      ) : (
+        <>
+          <div style={{ fontSize: 14, marginBottom: 10 }}>
+            {r.ventaja >= 0 ? "Tus compras consiguieron " : "Comprar fijo habría conseguido "}
+            <b style={{ color: r.ventaja >= 0 ? C.green : C.red }}>{(Math.abs(r.ventaja) * 100).toFixed(1)}%</b>
+            {r.ventaja >= 0 ? " más bitcoin que comprar fijo cada semana." : " más bitcoin que tus compras."}
+          </div>
+          <Ledger head={["", "BTC conseguido", "Costo promedio", "Valor hoy"]} minWidth={460}>
+            <tr>
+              <td style={{ ...tdMut, color: C.text }}>Tus {r.compras} compras</td>
+              <td style={tdNum}>{r.real.btc.toFixed(8)}</td>
+              <td style={tdNum}>{usd0(r.real.costoProm)}</td>
+              <td style={tdNum}>{usd(r.real.btc * price)}</td>
+            </tr>
+            <tr>
+              <td style={{ ...tdMut, color: C.text }}>{r.aportes} compras de {usd(r.parte)}</td>
+              <td style={tdNum}>{r.dca.btc.toFixed(8)}</td>
+              <td style={tdNum}>{usd0(r.dca.costoProm)}</td>
+              <td style={tdNum}>{usd(r.dca.btc * price)}</td>
+            </tr>
+          </Ledger>
+          <div style={{ fontSize: 11.5, color: C.mut2, marginTop: 8 }}>
+            Mismo dinero ({usd(r.invertido)}) repartido en partes iguales cada semana, del {new Date(r.desde * 1000).toLocaleDateString("es-SV")} al {new Date(r.hasta * 1000).toLocaleDateString("es-SV")}, al cierre del día. No cuenta tus retiros ni el margen de Chivo.
           </div>
         </>
       )}
