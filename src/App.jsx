@@ -320,6 +320,31 @@ export default function App() {
     setAlerts((prev) => (prev.some((a) => a.firedAt && !a.visto) ? prev.map((a) => (a.firedAt ? { ...a, visto: true } : a)) : prev));
   }, [tab]);
 
+  /* otra pestaña guardó: se toma lo suyo. Sin esto, la pestaña vieja guarda encima y borra lo nuevo.
+     Se relee también al volver a la vista, porque una pestaña congelada no recibe el aviso. */
+  useEffect(() => {
+    if (!loaded || hasStore || !hasLS) return;
+    const claves = { "btc.purchases": setPurchases, "btc.withdrawals": setWithdrawals, "btc.alerts": setAlerts, "btc.chivo": setChivo };
+    const releer = (clave) => {
+      const texto = window.localStorage.getItem(clave);
+      let v;
+      try { v = JSON.parse(texto); } catch { return; }
+      if (clave === "btc.onboarded") { if (v === true) setOnboarded(true); return; }
+      if (Array.isArray(v)) claves[clave]((prev) => (JSON.stringify(prev) === texto ? prev : v));
+    };
+    const todas = [...Object.keys(claves), "btc.onboarded"];
+    const alGuardar = (e) => { if (todas.includes(e.key)) releer(e.key); };
+    const alVolver = () => { if (document.visibilityState === "visible") todas.forEach(releer); };
+    window.addEventListener("storage", alGuardar);
+    window.addEventListener("pageshow", alVolver);
+    document.addEventListener("visibilitychange", alVolver);
+    return () => {
+      window.removeEventListener("storage", alGuardar);
+      window.removeEventListener("pageshow", alVolver);
+      document.removeEventListener("visibilitychange", alVolver);
+    };
+  }, [loaded]);
+
   /* guardar */
   useEffect(() => { if (loaded) storeSet("btc.purchases", purchases); }, [purchases, loaded]);
   useEffect(() => { if (loaded) storeSet("btc.withdrawals", withdrawals); }, [withdrawals, loaded]);
