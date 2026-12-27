@@ -57,7 +57,25 @@ const btc = (n) => {
   return `₿ ${n.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 8 })}`;
 };
 const pct = (n) => `${n >= 0 ? "+" : ""}${(isFinite(n) ? n * 100 : 0).toFixed(2)}%`;
-const today = () => new Date().toISOString().slice(0, 10);
+// hora local, no UTC: en El Salvador, después de las 6 p. m. UTC ya va en el día siguiente
+const ahoraLocal = () => {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
+const today = () => ahoraLocal().slice(0, 10);
+/* llama a alCambiar(antes, ahora) cuando avanza la lectura, para que un formulario abierto no se quede atrás */
+function useReloj(leer, alCambiar) {
+  const ref = useRef(alCambiar);
+  ref.current = alCambiar;
+  useEffect(() => {
+    let antes = leer();
+    const iv = setInterval(() => {
+      const ahora = leer();
+      if (ahora !== antes) { ref.current(antes, ahora); antes = ahora; }
+    }, 5000);
+    return () => clearInterval(iv);
+  }, []);
+}
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const num = (v) => { const x = parseFloat(String(v).replace(",", ".")); return isFinite(x) ? x : 0; };
 const d2 = (n) => (isFinite(n) ? (Math.round(n * 100) / 100).toString() : "");
@@ -675,6 +693,7 @@ function Dashboard({ m, price, purchases, onGoTo }) {
 /* ================= COMPRAS ================= */
 function Compras({ purchases, setPurchases, price, costoProm }) {
   const [f, setF] = useState({ fecha: today(), btc: "", precio: "", total: "", fee: "" });
+  useReloj(today, (antes, hoy) => setF((p) => (p.fecha === antes ? { ...p, fecha: hoy } : p)));
   const [last, setLast] = useState("total"); // qué campo manda: "precio" | "total"
 
   // valores efectivos (sincronizados)
@@ -868,6 +887,7 @@ function Compras({ purchases, setPurchases, price, costoProm }) {
 /* ================= RETIROS ================= */
 function Retiros({ withdrawals, setWithdrawals, price, costoProm, saldoBTC }) {
   const [f, setF] = useState({ fecha: today(), btc: "", precio: "", total: "", fee: "" });
+  useReloj(today, (antes, hoy) => setF((p) => (p.fecha === antes ? { ...p, fecha: hoy } : p)));
   const [last, setLast] = useState("total"); // qué campo manda: "precio" | "total"
 
   // valores efectivos (sincronizados)
@@ -1195,6 +1215,7 @@ function Proyeccion({ m, price, setPrice }) {
 function Bienvenida({ price, onEmpezar, onApertura, onRestaurar }) {
   const [modo, setModo] = useState(null); // null | "wallet" | "cero"
   const [f, setF] = useState({ btc: "", total: "", fecha: today() });
+  useReloj(today, (antes, hoy) => setF((p) => (p.fecha === antes ? { ...p, fecha: hoy } : p)));
   const fileRef = useRef(null);
   const [err, setErr] = useState("");
 
@@ -1474,10 +1495,6 @@ function Chip({ label, onClick, color }) {
 /* ================= MERCADO: precio de Chivo, señales y backtesting ================= */
 const LADOS = { compra: "Comprar BTC", venta: "Vender BTC" };
 const nombreFuente = (id) => FUENTES_MERCADO.find((f) => f.id === id)?.nombre || id;
-const ahoraLocal = () => {
-  const d = new Date();
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-};
 const horaCorta = (seg) => new Date(seg * 1000).toLocaleString("es-SV", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 const pct2 = (x) => `${x >= 0 ? "+" : ""}${(x * 100).toFixed(2)}%`;
 const COLOR_ESTADO = { favorable: C.green, neutral: C.mut2, caro: C.red };
@@ -1505,6 +1522,7 @@ function ChivoPanel({ chivo, setChivo, price }) {
   const [usdQ, setUsdQ] = useState("");
   const [btcQ, setBtcQ] = useState("");
   const [hora, setHora] = useState(ahoraLocal);
+  useReloj(ahoraLocal, (antes, ahora) => setHora((h) => (h === antes ? ahora : h)));
   const [aviso, setAviso] = useState(null); // { texto, error }
   const [cargando, setCargando] = useState(false);
 
