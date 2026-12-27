@@ -82,8 +82,8 @@ ese nivel, créala de nuevo.
 | `INTERVALO_SEG` | `60` | Cada cuántos segundos consulta el precio |
 
 No bajes mucho el intervalo: la API gratuita de CoinGecko limita a unas 10–30
-llamadas por minuto y te puede bloquear temporalmente. El bot consulta primero la
-API pública de Coinbase y usa CoinGecko solo como respaldo.
+llamadas por minuto y te puede bloquear temporalmente. Cuando eso pasa, el bot usa
+el precio de Coinbase y, si tampoco responde, el de Kraken.
 
 ## Estado
 

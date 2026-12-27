@@ -91,10 +91,11 @@ const enviar = (chat_id, text) =>
 const avisarATodos = (text) => Promise.all(estado.chats.map((c) => enviar(c, text)));
 
 /* ---------- precio ---------- */
-/* mismas fuentes que la app: Coinbase y, si falla, CoinGecko */
+/* en orden: si una falla o limita las consultas (CoinGecko responde 429), se usa la siguiente */
 const FUENTES = [
-  { nombre: "Coinbase", url: "https://api.coinbase.com/v2/prices/BTC-USD/spot", leer: (d) => parseFloat(d?.data?.amount) },
   { nombre: "CoinGecko", url: "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd", leer: (d) => d?.bitcoin?.usd },
+  { nombre: "Coinbase", url: "https://api.coinbase.com/v2/prices/BTC-USD/spot", leer: (d) => parseFloat(d?.data?.amount) },
+  { nombre: "Kraken", url: "https://api.kraken.com/0/public/Ticker?pair=XBTUSD", leer: (d) => parseFloat(Object.values(d?.result || {})[0]?.c?.[0]) },
 ];
 
 async function precioBTC() {
