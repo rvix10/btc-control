@@ -9,7 +9,7 @@ import {
   Pencil, Check, X, Upload, Download, RotateCcw, Bell, BellRing, Activity, Scale, FlaskConical,
 } from "lucide-react";
 import { FUENTES_MERCADO, minutosAlrededor, velasDiarias } from "./lib/mercado.js";
-import { analizar, backtest, calibrar, estimarChivo, precioEn, probabilidades, compararConDca, promediar, conCompra } from "./lib/indicadores.js";
+import { analizar, backtest, calibrar, estimarChivo, cobroChivo, precioEn, probabilidades, compararConDca, promediar, conCompra } from "./lib/indicadores.js";
 
 /* ---------- Paleta (estilo "libro mayor" / terminal) ---------- */
 const C = {
@@ -1542,6 +1542,7 @@ function Mercado({ price, m, chivo, setChivo, purchases }) {
 
 /* ---------- Comparador con Chivo ---------- */
 function ChivoPanel({ chivo, setChivo, price }) {
+  const [real, setReal] = useState(false); // false: lo que marca la pantalla · true: conversión ya hecha
   const [lado, setLado] = useState("compra");
   const [precioQ, setPrecioQ] = useState("");
   const [usdQ, setUsdQ] = useState("");
@@ -1553,7 +1554,9 @@ function ChivoPanel({ chivo, setChivo, price }) {
 
   const calib = useMemo(() => calibrar(chivo), [chivo]);
   const derivado = num(usdQ) > 0 && num(btcQ) > 0 ? num(usdQ) / num(btcQ) : 0;
-  const precioFinal = num(precioQ) || derivado;
+  const precioFinal = real ? derivado : num(precioQ);
+  const reales = useMemo(() => chivo.filter((q) => q.tipo === "real").map((q) => ({ ...q, cobro: cobroChivo(q) })), [chivo]);
+  const pantalla = useMemo(() => chivo.filter((q) => q.tipo !== "real"), [chivo]);
   const t = Math.floor(new Date(hora).getTime() / 1000);
   const enFuturo = t > Date.now() / 1000 + 60;
   // una cifra muy lejos del precio actual casi seguro es un error de tipeo
@@ -1568,13 +1571,14 @@ function ChivoPanel({ chivo, setChivo, price }) {
       const { refs, errores } = await minutosAlrededor(t);
       const ok = Object.keys(refs);
       if (!ok.length) throw new Error(Object.entries(errores).map(([k, v]) => `${nombreFuente(k)}: ${v}`).join(" · "));
-      setChivo((prev) => [...prev, { id: uid(), t, lado, precio: precioFinal, refs, creada: Date.now() }].sort((a, b) => a.t - b.t));
+      setChivo((prev) => [...prev, { id: uid(), t, lado, precio: precioFinal, refs, creada: Date.now(),
+        ...(real ? { tipo: "real", usd: num(usdQ), btc: num(btcQ) } : {}) }].sort((a, b) => a.t - b.t));
       setPrecioQ(""); setUsdQ(""); setBtcQ(""); setHora(ahoraLocal());
       const faltan = Object.keys(errores);
       setAviso({ texto: `Guardada con ${ok.map(nombreFuente).join(", ")}.` +
         (faltan.length ? ` Sin datos de ${faltan.map((k) => `${nombreFuente(k)} (${errores[k]})`).join("; ")}.` : "") });
     } catch (e) {
-      setAviso({ texto: `No pude leer ninguna fuente (${e.message}). La cotización no se guardó.`, error: true });
+      setAviso({ texto: `No pude leer ninguna fuente (${e.message}). ${real ? "La conversión" : "La cotización"} no se guardó.`, error: true });
     } finally {
       setCargando(false);
     }
@@ -1593,7 +1597,17 @@ function ChivoPanel({ chivo, setChivo, price }) {
       {/* estimación en vivo */}
       {["compra", "venta"].map((l) => calib[l].suficiente && <EstimadoChivo key={l} lado={l} mejor={calib[l].mejor} />)}
 
-      <div className="grid-form" style={{ marginTop: 4 }}>
+      <CobroChivo reales={reales} />
+
+      <div className="flex" style={{ gap: 6, marginTop: 4, marginBottom: 12 }}>
+        {[[false, "Precio de la pantalla"], [true, "Conversión ya hecha"]].map(([k, lbl]) => (
+          <button key={lbl} onClick={() => { setReal(k); setAviso(null); }} aria-pressed={real === k} style={{ flex: 1, background: real === k ? C.orange + "22" : C.bg2,
+            border: `1px solid ${real === k ? C.orange : C.line}`, color: real === k ? C.orange : C.mut, borderRadius: 9,
+            padding: "10px 6px", fontSize: 12.5, fontWeight: real === k ? 650 : 500, cursor: "pointer" }}>{lbl}</button>
+        ))}
+      </div>
+
+      <div className="grid-form">
         <Field label="Operación en Chivo">
           <div className="flex" style={{ gap: 6 }}>
             {Object.entries(LADOS).map(([k, lbl]) => (
@@ -1603,26 +1617,37 @@ function ChivoPanel({ chivo, setChivo, price }) {
             ))}
           </div>
         </Field>
-        <Field label="1 BTC equivale aprox. (USD)">
-          <input inputMode="decimal" value={precioQ} onChange={(e) => setPrecioQ(e.target.value)}
-            placeholder={derivado ? d2(derivado) : "46701.55"} style={{ ...inp, borderColor: raro ? C.orange : C.line }} />
-        </Field>
-        <Field label="Hora en que lo viste">
+        {real ? (
+          <>
+            <Field label={lado === "venta" ? "USD que recibiste" : "USD que pagaste"}>
+              <input inputMode="decimal" value={usdQ} onChange={(e) => setUsdQ(e.target.value)} placeholder="5.00" style={{ ...inp, borderColor: raro ? C.orange : C.line }} />
+            </Field>
+            <Field label={lado === "venta" ? "BTC que vendiste" : "BTC que recibiste"}>
+              <input inputMode="decimal" value={btcQ} onChange={(e) => setBtcQ(e.target.value)} placeholder="0.00010003" style={{ ...inp, borderColor: raro ? C.orange : C.line }} />
+            </Field>
+          </>
+        ) : (
+          <Field label="1 BTC equivale aprox. (USD)">
+            <input inputMode="decimal" value={precioQ} onChange={(e) => setPrecioQ(e.target.value)}
+              placeholder="46701.55" style={{ ...inp, borderColor: raro ? C.orange : C.line }} />
+          </Field>
+        )}
+        <Field label={real ? "Hora de la conversión" : "Hora en que lo viste"}>
           <input type="datetime-local" value={hora} onChange={(e) => setHora(e.target.value)} style={{ ...inp, borderColor: enFuturo ? C.red : C.line }} />
         </Field>
         <Field label="&nbsp;">
           <button onClick={registrar} disabled={!valido || cargando} style={{ ...btnPrimary, width: "100%", justifyContent: "center",
             opacity: valido && !cargando ? 1 : 0.45, cursor: valido && !cargando ? "pointer" : "not-allowed" }}>
-            {cargando ? <RefreshCw size={15} className="spin" /> : <Plus size={15} />} Guardar cotización
+            {cargando ? <RefreshCw size={15} className="spin" /> : <Plus size={15} />} {real ? "Guardar conversión" : "Guardar cotización"}
           </button>
         </Field>
       </div>
-      <div style={{ fontSize: 11.5, color: C.mut2, marginTop: 8, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-        <span>¿Ya hiciste la conversión? Calcula el precio con lo que pagaste y recibiste:</span>
-        <input inputMode="decimal" value={usdQ} onChange={(e) => setUsdQ(e.target.value)} placeholder="USD" style={{ ...tinp, width: 90, minWidth: 0 }} />
-        <input inputMode="decimal" value={btcQ} onChange={(e) => setBtcQ(e.target.value)} placeholder="BTC" style={{ ...tinp, width: 110, minWidth: 0 }} />
-        {derivado > 0 && <span style={{ ...mono, color: C.text }}>= {usd(derivado)}</span>}
-      </div>
+      {real && (
+        <div style={{ fontSize: 11.5, color: C.mut2, marginTop: 8, lineHeight: 1.5 }}>
+          {derivado > 0 && <>Precio real: <span style={{ ...mono, color: C.text }}>{usd(derivado)}</span> por BTC. </>}
+          Pon la hora exacta: el cobro se calcula con el precio de Coinbase en ese minuto. Esto no la agrega a Compras ni a Retiros.
+        </div>
+      )}
       {enFuturo && <div style={{ fontSize: 12, color: C.red, marginTop: 6 }}>La hora está en el futuro.</div>}
       {raro && <div style={{ fontSize: 12, color: C.orange, marginTop: 6 }}>Esa cifra está a más de 30% del precio actual. Revisa que esté bien escrita.</div>}
       {aviso && <div style={{ fontSize: 12, color: aviso.error ? C.red : C.mut, marginTop: 8 }}>{aviso.texto}</div>}
@@ -1633,14 +1658,39 @@ function ChivoPanel({ chivo, setChivo, price }) {
       {/* resultado de la comparación */}
       {["compra", "venta"].map((l) => calib[l].n > 0 && <Calibracion key={l} lado={l} c={calib[l]} />)}
 
+      {/* conversiones reales */}
+      {reales.length > 0 && (
+        <div style={{ marginTop: 16 }}>
+          <div style={{ fontSize: 11, color: C.mut2, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6 }}>
+            Conversiones reales · {reales.length}
+          </div>
+          <Ledger head={["Hora", "Te cobró", "Operación", "USD", "BTC", "Precio real", "Mercado", ""]} minWidth={700}>
+            {[...reales].reverse().map((q) => (
+              <tr key={q.id}>
+                <td style={tdMut}>{horaCorta(q.t)}</td>
+                <td style={{ ...tdNum, color: !q.cobro ? C.mut2 : q.cobro.usd > 0 ? C.red : C.green }}>{q.cobro ? `${usd(q.cobro.usd)} (${pct2(q.cobro.pct)})` : "—"}</td>
+                <td style={tdMut}>{LADOS[q.lado]}</td>
+                <td style={tdNum}>{usd(q.usd)}</td>
+                <td style={tdNum}>{q.btc.toFixed(8)}</td>
+                <td style={{ ...tdNum, fontWeight: 600 }}>{usd(q.precio)}</td>
+                <td style={tdNum} title={q.cobro ? nombreFuente(q.cobro.fuente) : ""}>{q.cobro ? usd(q.cobro.ref) : "—"}</td>
+                <td style={{ ...tdBase, textAlign: "right" }}>
+                  <Trash2 size={15} color={C.mut2} style={{ cursor: "pointer" }} className="del" onClick={() => borrar(q.id)} />
+                </td>
+              </tr>
+            ))}
+          </Ledger>
+        </div>
+      )}
+
       {/* cotizaciones guardadas */}
       <div style={{ marginTop: 16 }}>
         <div style={{ fontSize: 11, color: C.mut2, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6 }}>
-          Cotizaciones guardadas · {chivo.length}
+          Precios de la pantalla guardados · {pantalla.length}
         </div>
-        {chivo.length === 0 ? <MiniEmpty text="Aún no hay cotizaciones. Empieza con la que ves ahora en Chivo." /> : (
+        {pantalla.length === 0 ? <MiniEmpty text="Aún no hay cotizaciones. Empieza con la que ves ahora en Chivo." /> : (
           <Ledger head={["Hora", "Operación", "Chivo", "Coinbase", "Diferencia", "Fuentes", ""]} minWidth={620}>
-            {[...chivo].reverse().map((q) => {
+            {[...pantalla].reverse().map((q) => {
               const cb = precioEn(q.refs?.coinbase, q.t);
               const dif = cb ? q.precio / cb - 1 : null;
               return (
@@ -1662,6 +1712,28 @@ function ChivoPanel({ chivo, setChivo, price }) {
       </div>
     </div>
   );
+}
+
+/* cuánto cobra Chivo de verdad, según las conversiones ya hechas */
+function CobroChivo({ reales }) {
+  return ["compra", "venta"].map((lado) => {
+    const c = reales.filter((q) => q.lado === lado && q.cobro).map((q) => q.cobro);
+    if (!c.length) return null;
+    const media = c.reduce((a, x) => a + x.pct, 0) / c.length;
+    const total = c.reduce((a, x) => a + x.usd, 0);
+    const min = Math.min(...c.map((x) => x.pct)), max = Math.max(...c.map((x) => x.pct));
+    return (
+      <div key={lado} style={{ background: C.bg2, border: `1px solid ${C.line}`, borderRadius: 12, padding: "11px 14px", marginBottom: 10 }}>
+        <div style={{ fontSize: 11, color: C.mut2, textTransform: "uppercase", letterSpacing: 0.5 }}>Lo que te cobra Chivo · {LADOS[lado]}</div>
+        <div style={{ ...mono, fontSize: 24, fontWeight: 700, marginTop: 3, color: media > 0 ? C.red : C.green }}>{pct2(media)}</div>
+        <div style={{ fontSize: 11.5, color: C.mut, marginTop: 2, lineHeight: 1.5 }}>
+          sobre el mercado: unos {usd(media * 100)} por cada $100 · {usd(total)} en {c.length} {c.length === 1 ? "conversión" : "conversiones"}
+          {c.length > 1 && ` · entre ${pct2(min)} y ${pct2(max)}`}
+          {c.length < 5 && " · con 5 el promedio es más confiable"}
+        </div>
+      </div>
+    );
+  });
 }
 
 function Calibracion({ lado, c }) {
@@ -1724,7 +1796,7 @@ function EstimadoChivo({ lado, mejor }) {
   return (
     <div style={{ background: C.bg2, border: `1px solid ${C.line}`, borderLeft: `3px solid ${C.orange}`, borderRadius: 12, padding: "11px 14px", marginBottom: 10 }}>
       <div style={{ fontSize: 11, color: C.mut2, textTransform: "uppercase", letterSpacing: 0.5 }}>
-        Precio estimado en Chivo ahora · {LADOS[lado]}
+        Lo que marcaría la pantalla de Chivo ahora · {LADOS[lado]}
       </div>
       {est ? (
         <>

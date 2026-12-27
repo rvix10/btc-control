@@ -263,7 +263,8 @@ export function precioEn(serie, T) {
 export function calibrar(cotizaciones, { maxAtraso = 15, minimo = 3 } = {}) {
   const lados = {};
   for (const lado of ["compra", "venta"]) {
-    const qs = cotizaciones.filter((q) => q.lado === lado && q.precio > 0);
+    // las conversiones reales traen el recargo de Chivo: mezcladas con la pantalla falsean el margen
+    const qs = cotizaciones.filter((q) => q.tipo !== "real" && q.lado === lado && q.precio > 0);
     const fuentes = new Set(qs.flatMap((q) => Object.keys(q.refs || {})));
     const combos = [];
     for (const f of fuentes) {
@@ -290,6 +291,22 @@ export function calibrar(cotizaciones, { maxAtraso = 15, minimo = 3 } = {}) {
     lados[lado] = { n: qs.length, mejor: candidatos[0] || null, ranking: candidatos.slice(0, 8), directa, suficiente: !!candidatos[0] };
   }
   return lados;
+}
+
+/**
+ * Lo que Chivo cobró en una conversión real: { ref, fuente, pct, usd }. Positivo = a su favor.
+ * Se mide contra Coinbase en ese minuto; si no hay dato, contra Bitstamp o Kraken.
+ */
+export function cobroChivo(q) {
+  if (q?.tipo !== "real" || !(q.usd > 0) || !(q.btc > 0)) return null;
+  for (const fuente of ["coinbase", "bitstamp", "kraken"]) {
+    const ref = precioEn(q.refs?.[fuente], q.t);
+    if (!(ref > 0)) continue;
+    const valor = q.btc * ref;
+    const usd = q.lado === "venta" ? valor - q.usd : q.usd - valor;
+    return { ref, fuente, usd, pct: usd / valor };
+  }
+  return null;
 }
 
 /** Precio estimado de Chivo ahora, con la combinación ganadora de calibrar(). */

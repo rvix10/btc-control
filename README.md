@@ -72,8 +72,10 @@ anteriores. Con 3 cotizaciones o más busca la fuente y el atraso (0 a 15 min) q
 mejor explican a Chivo: la combinación cuya diferencia con Chivo varía menos. La
 media de esa diferencia es el margen de Chivo, y con ella muestra el **precio
 estimado en Chivo** en vivo. Compra y venta se calibran por separado. Con 10 a 20
-cotizaciones en distintas horas el resultado es confiable. También puedes calcular
-la cotización con lo que pagaste y recibiste en una conversión ya hecha. Bitso solo
+cotizaciones en distintas horas el resultado es confiable. La pantalla de
+Chivo no incluye su recargo, así que las conversiones ya hechas se anotan aparte
+("Conversión ya hecha", con los USD y el BTC): muestran cuánto te cobró Chivo contra
+el precio de Coinbase en ese minuto y no entran en la calibración. Bitso solo
 sirve para momentos de los últimos 10 minutos y Kraken para las últimas 12 horas.
 
 **Señales de compra.** Con velas diarias (Coinbase, o Bitstamp/Kraken de respaldo,
